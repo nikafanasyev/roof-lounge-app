@@ -13,7 +13,7 @@ import {
 } from "@/data/repo";
 import CameraCapture from "@/components/CameraCapture";
 import { isCurrentUserManager } from "@/lib/telegram";
-import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
+import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, fetchMyArrivalChecklist, saveMyArrivalChecklist, SIMPLE_ROLE_CHECKLISTS, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
 import type { TodayArrival } from "@/data/repo";
 import { ROLE_LABELS as ALL_ROLE_LABELS } from "@/lib/roles";
 import type { ChecklistItem, StaffRole, WorkRole } from "@/types";
@@ -478,6 +478,17 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
     setPhoto(undefined);
   }
 
+  // Короткий чек-лист (кухня — «Написать стоп-лист»), отметки — в запись прихода.
+  const [miniList, setMiniList] = useState<ChecklistItem[]>([]);
+  useEffect(() => {
+    if (openedAt) fetchMyArrivalChecklist(role).then(setMiniList);
+  }, [openedAt, role]);
+  function toggleMini(id: string) {
+    const next = miniList.map((i) => (i.id === id ? { ...i, done: !i.done } : i));
+    setMiniList(next);
+    void saveMyArrivalChecklist(next);
+  }
+
   async function close() {
     if (!closePhoto) return;
     setBusy(true);
@@ -507,6 +518,14 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
             <span className="badge-dot done" />
             Смена открыта в {new Date(openedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
           </div>
+          {(SIMPLE_ROLE_CHECKLISTS[role]?.length ?? 0) > 0 && miniList.length > 0 && (
+            <>
+              <div className="eyebrow" style={{ marginTop: 16 }}>
+                Чек-лист открытия
+              </div>
+              <ChecklistGroups items={miniList} onToggle={toggleMini} />
+            </>
+          )}
           <div className="eyebrow" style={{ marginTop: 20 }}>
             Тех. задача на сегодня
           </div>

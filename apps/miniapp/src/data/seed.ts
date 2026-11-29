@@ -114,6 +114,7 @@ export const BAR_OPEN_CHECKLIST: ChecklistItem[] = [
   { id: "bar-o-9", section: "Открытие рабочей зоны", label: "Проверить заполнение холодильника с напитками", done: false },
   { id: "bar-o-10", section: "Открытие рабочей зоны", label: "Подготовить сервировку (салфетки для зала, минажи для веранды, приборы)", done: false },
   { id: "bar-o-11", section: "Открытие рабочей зоны", label: "Составить заказ на Сбер", done: false },
+  { id: "bar-o-16", section: "Открытие рабочей зоны", label: "Написать стоп-лист", done: false },
   { id: "bar-o-12", section: "Контроль бронирований", label: "Проверить рабочий телефон (звук, уведомления, работу ВПН)", done: false },
   { id: "bar-o-13", section: "Контроль бронирований", label: "Проверить планшет с системой бронирования", done: false },
   { id: "bar-o-14", section: "Контроль бронирований", label: "Подтвердить новые брони, внести все бронирования в систему", done: false },
@@ -160,6 +161,7 @@ export const HOOKAH_OPEN_CHECKLIST: ChecklistItem[] = [
   { id: "hookah-o-6", label: "Распаковать табаки по контейнерам (в случае необходимости)", done: false },
   { id: "hookah-o-7", label: "Проверить количество фруктов (минимальный остаток — 2 грейпфрута)", done: false },
   { id: "hookah-o-8", label: "Опустошить ведро с использованными углями по необходимости", done: false },
+  { id: "hookah-o-9", label: "Написать стоп-лист (табаки, вкусы)", done: false },
 ];
 
 export const HOOKAH_CLOSE_CHECKLIST: ChecklistItem[] = [
