@@ -4022,7 +4022,7 @@ export async function fetchShiftJournal(days = 14): Promise<JournalDay[]> {
   const sinceDate = since.slice(0, 10);
   const [sh, arr] = await Promise.all([
     supabase.from("shifts").select("*").gte("created_at", since).order("created_at", { ascending: false }),
-    supabase.from("staff_arrivals").select("staff_id, role, date, opened_at, closed_at").gte("date", sinceDate),
+    supabase.from("staff_arrivals").select("staff_id, role, date, opened_at, closed_at, checklist").gte("date", sinceDate),
   ]);
   if (sh.error) logSyncError("fetchShiftJournal:shifts", sh.error);
   if (arr.error) logSyncError("fetchShiftJournal:arrivals", arr.error);
@@ -4030,7 +4030,7 @@ export async function fetchShiftJournal(days = 14): Promise<JournalDay[]> {
   const nm = (id?: string | null) => (id ? names.get(id) ?? staffNameById.get(id) : undefined);
   const byDay = new Map<string, JournalZone[]>();
   const push = (date: string, z: JournalZone) => byDay.set(date, [...(byDay.get(date) ?? []), z]);
-  const arrivals = (arr.data ?? []) as { staff_id: string; role: WorkRole; date: string; opened_at: string; closed_at: string | null }[];
+  const arrivals = (arr.data ?? []) as { staff_id: string; role: WorkRole; date: string; opened_at: string; closed_at: string | null; checklist?: ChecklistItem[] | null }[];
 
   for (const r of (sh.data ?? []) as Record<string, any>[]) {
     for (const z of ["bar", "hookah"] as const) {
@@ -4052,11 +4052,32 @@ export async function fetchShiftJournal(days = 14): Promise<JournalDay[]> {
   }
   for (const a of arrivals) {
     if (a.role === "bar" || a.role === "hookah") continue;
-    push(a.date, { role: a.role, staffName: nm(a.staff_id), arrivedAt: a.opened_at, openedAt: a.opened_at, closedAt: a.closed_at ?? undefined });
+    push(a.date, { role: a.role, staffName: nm(a.staff_id), arrivedAt: a.opened_at, openedAt: a.opened_at, closedAt: a.closed_at ?? undefined, openChecklist: a.checklist ?? undefined });
   }
   const order: WorkRole[] = ["bar", "hookah", "waiter", "kitchen", "cleaning"];
   return [...byDay.entries()]
     .sort((x, y) => y[0].localeCompare(x[0]))
     .slice(0, days)
     .map(([date, zones]) => ({ date, zones: zones.sort((p, q) => order.indexOf(p.role) - order.indexOf(q.role)) }));
+}
+
+
+// --- Короткий чек-лист ролей без зоны (0044): кухня — «Написать стоп-лист» ---
+export const SIMPLE_ROLE_CHECKLISTS: Partial<Record<WorkRole, ChecklistItem[]>> = {
+  kitchen: [{ id: "kitchen-o-1", section: "Открытие смены", label: "Написать стоп-лист", done: false }],
+};
+
+export async function fetchMyArrivalChecklist(role: WorkRole): Promise<ChecklistItem[]> {
+  const base = (SIMPLE_ROLE_CHECKLISTS[role] ?? []).map((i) => ({ ...i }));
+  if (!base.length || !isSupabaseConfigured || !supabase) return base;
+  const { data } = await supabase.from("staff_arrivals").select("checklist").eq("staff_id", getStaffProfile().id).eq("date", businessDateIso()).maybeSingle();
+  const saved = (data?.checklist ?? []) as ChecklistItem[];
+  return base.map((i) => ({ ...i, done: saved.find((x) => x.id === i.id)?.done ?? false }));
+}
+
+export async function saveMyArrivalChecklist(items: ChecklistItem[]): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return true;
+  const { error } = await supabase.from("staff_arrivals").update({ checklist: items }).eq("staff_id", getStaffProfile().id).eq("date", businessDateIso());
+  if (error) logSyncError("saveMyArrivalChecklist", error);
+  return !error;
 }
