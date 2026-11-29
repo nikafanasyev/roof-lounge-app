@@ -13,7 +13,7 @@ import {
 } from "@/data/repo";
 import CameraCapture from "@/components/CameraCapture";
 import { isCurrentUserManager } from "@/lib/telegram";
-import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, fetchMyArrivalChecklist, saveMyArrivalChecklist, SIMPLE_ROLE_CHECKLISTS, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
+import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, shiftTimesFor, fetchMyArrivalChecklist, saveMyArrivalChecklist, SIMPLE_ROLE_CHECKLISTS, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
 import type { TodayArrival } from "@/data/repo";
 import { ROLE_LABELS as ALL_ROLE_LABELS } from "@/lib/roles";
 import type { ChecklistItem, StaffRole, WorkRole } from "@/types";
@@ -156,7 +156,10 @@ function ZoneStatuses({ shift }: { shift: ReturnType<typeof shiftStore.get> }) {
           state = rs.closedAt ? "закрыта" : rs.openedAt ? "открыта" : "не открыта";
           who = rs.openedBy && !rs.closedAt ? rs.openedBy : undefined;
         } else {
-          const list = arrivals.filter((a) => a.role === r);
+          // Человек на двух ролях (кухня + клининг) отмечается один раз — засчитываем приход
+          // и для второй роли, если он стоит на неё в графике сегодня.
+          const scheduledIds = new Set(schedule.filter((e) => e.date.slice(0, 10) === today && e.role === r).map((e) => e.staffId));
+          const list = arrivals.filter((a) => a.role === r || (a.staffId && scheduledIds.has(a.staffId)));
           const active = list.find((a) => !a.closedAt);
           if (active) {
             state = "открыта";
@@ -449,7 +452,14 @@ function ZoneShift() {
 }
 
 /** Кухня и клининг: без чек-листа — кнопка "Открыть смену" + фото на месте. */
-function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
+/**
+ * Смена ролей без зоны (кухня, клининг, официант). Если у человека сегодня
+ * несколько таких ролей (Азиза: кухня + клининг), экран общий: одно фото прихода
+ * и одно фото ухода, чек-листы и тех. задачи всех ролей (фидбек Никиты 29.11.2026).
+ */
+function SimpleShift({ roles }: { roles: SimpleRole[] }) {
+  // Приход записываем под ролью с самым ранним началом смены — от неё считается опоздание.
+  const role = [...roles].sort((a, b) => shiftTimesFor(a, businessDateIso()).start.localeCompare(shiftTimesFor(b, businessDateIso()).start))[0];
   const [openedAt, setOpenedAt] = useState<string | undefined>();
   const [closedAt, setClosedAt] = useState<string | undefined>();
   const [closePhoto, setClosePhoto] = useState<CapturedPhoto | undefined>();
@@ -464,8 +474,11 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
       setClosedAt(t.closedAt);
     });
   }, [role]);
-  const techKey = techRoleKeyForWorkRole(role);
-  const techTasks = techKey ? getTechTasksForRoleOnDate(techKey, businessDateIso()) : [];
+  const techByRole = roles.map((r) => {
+    const key = techRoleKeyForWorkRole(r);
+    return { role: r, tasks: key ? getTechTasksForRoleOnDate(key, businessDateIso()) : [] };
+  });
+  const techTotal = techByRole.reduce((n, x) => n + x.tasks.length, 0);
 
   async function open() {
     if (!photo) return;
@@ -481,8 +494,8 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
   // Короткий чек-лист (кухня — «Написать стоп-лист»), отметки — в запись прихода.
   const [miniList, setMiniList] = useState<ChecklistItem[]>([]);
   useEffect(() => {
-    if (openedAt) fetchMyArrivalChecklist(role).then(setMiniList);
-  }, [openedAt, role]);
+    if (openedAt) fetchMyArrivalChecklist(roles).then(setMiniList);
+  }, [openedAt, roles.join(",")]);
   function toggleMini(id: string) {
     const next = miniList.map((i) => (i.id === id ? { ...i, done: !i.done } : i));
     setMiniList(next);
@@ -503,6 +516,11 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
   return (
     <div className="screen">
       <h1>Смена</h1>
+      {roles.length > 1 && (
+        <div className="muted" style={{ fontSize: 13, marginTop: -6, marginBottom: 10 }}>
+          Сегодня у вас: {roles.map((r) => ALL_ROLE_LABELS[r]).join(" + ")}
+        </div>
+      )}
       {!openedAt ? (
         <>
           <div className="eyebrow">Фото на месте (со штампом даты и времени, уходит руководителю в Telegram)</div>
@@ -518,7 +536,7 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
             <span className="badge-dot done" />
             Смена открыта в {new Date(openedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
           </div>
-          {(SIMPLE_ROLE_CHECKLISTS[role]?.length ?? 0) > 0 && miniList.length > 0 && (
+          {roles.some((r) => (SIMPLE_ROLE_CHECKLISTS[r]?.length ?? 0) > 0) && miniList.length > 0 && (
             <>
               <div className="eyebrow" style={{ marginTop: 16 }}>
                 Чек-лист открытия
@@ -527,20 +545,23 @@ function SimpleShift({ role }: { role: "kitchen" | "cleaning" | "waiter" }) {
             </>
           )}
           <div className="eyebrow" style={{ marginTop: 20 }}>
-            Тех. задача на сегодня
+            Тех. задачи на сегодня
           </div>
-          {techTasks.length === 0 && <div className="card muted">На сегодня тех. задач нет</div>}
-          {techTasks.map((t, i) => (
-            <div key={i}>
-              <div className="card">
-                <div>{t.task}</div>
-                <div className="muted" style={{ fontSize: 12 }}>
-                  {t.note}
+          {techTotal === 0 && <div className="card muted">На сегодня тех. задач нет</div>}
+          {techByRole.map(({ role: r, tasks }) =>
+            tasks.map((t, i) => (
+              <div key={`${r}-${i}`}>
+                <div className="card">
+                  <div>{t.task}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>
+                    {roles.length > 1 ? `${ALL_ROLE_LABELS[r]} · ` : ""}
+                    {t.note}
+                  </div>
                 </div>
+                <TechPhotoSender role={r} task={t.task} />
               </div>
-              <TechPhotoSender role={role} task={t.task} />
-            </div>
-          ))}
+            )),
+          )}
           {!closedAt && (
             <>
               <div className="eyebrow" style={{ marginTop: 20 }}>
@@ -590,12 +611,12 @@ export default function Shift() {
   const today = businessDateIso();
   const todayRoles = schedule.filter((e) => e.staffId === me.id && e.date.slice(0, 10) === today).map((e) => e.role);
   const scheduledZone = todayRoles.find((r) => r === "bar" || r === "hookah");
-  const scheduledSimple = todayRoles.find(isSimpleRole);
+  const scheduledSimple = [...new Set(todayRoles.filter(isSimpleRole))];
   const role = me.role ?? roleFromPosition(me.position);
 
   if (scheduledZone) return <ZoneShift />;
-  if (scheduledSimple) return <SimpleShift role={scheduledSimple} />;
-  if (isSimpleRole(role)) return <SimpleShift role={role} />;
+  if (scheduledSimple.length) return <SimpleShift roles={scheduledSimple} />;
+  if (isSimpleRole(role)) return <SimpleShift roles={[role]} />;
   if (role === "bar" || role === "hookah" || isCurrentUserManager()) return <ZoneShift />;
   return (
     <div className="screen">
