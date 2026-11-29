@@ -61,7 +61,9 @@ export default function Home() {
   useEffect(() => {
     fetchMyShiftTimesToday().then(setSimple).catch(() => undefined);
   }, []);
-  const simpleOpen = !!simple.openedAt && !simple.closedAt;
+  // У бара/кальянов приход — только шаг перед открытием зоны, смену закрывают через зону.
+  const zoneRoleToday = todayEntry?.role === "bar" || todayEntry?.role === "hookah";
+  const simpleOpen = !zoneRoleToday && !!simple.openedAt && !simple.closedAt;
   const shiftAction = myOpenZone || simpleOpen ? "close" : todayEntry && !closedByMe && !simple.closedAt ? "open" : null;
 
   return (

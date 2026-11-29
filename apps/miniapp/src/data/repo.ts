@@ -1939,7 +1939,10 @@ export function toggleCloseChecklistItem(role: StaffRole, itemId: string) {
  * кальяны), т.к. у каждой роли свой чек-лист и своё фото.
  */
 export async function openShift(role: StaffRole, openedBy: string, photoBlobs?: Blob | Blob[]): Promise<boolean> {
+  // Галочки, отмеченные до открытия, сохраняем: создание смены дня сбрасывает чек-листы.
+  const ticked = roleChecklists(shiftStore.get(), role).openChecklist;
   if ((await openVenueShiftIfNeeded()) === null) return false;
+  shiftStore.update((s) => ({ ...s, [role]: { ...roleChecklists(s, role), openChecklist: ticked } }));
   // Сначала фото (дожидаемся), потом отметка зоны — чтобы зона не открылась без фото.
   const results = await Promise.all(toBlobList(photoBlobs).map((b, i) => uploadAndNotifyShiftPhoto(role, "open", b, openedBy, i)));
   if (results.some((ok) => !ok)) return false;
@@ -1948,7 +1951,12 @@ export async function openShift(role: StaffRole, openedBy: string, photoBlobs?: 
   // Сначала база (с подтверждением), потом экран — чтобы не было «открыто» только у себя.
   if (!(await syncRoleClaim(role, "open", at))) return false;
   shiftStore.update((s) => ({ ...s, [role]: { ...s[role], rowId: s.id, openedBy, openedAt: at, closedBy: undefined, closedAt: undefined } }));
-  void proposeLateFine(role, new Date(at));
+  // Отмеченный чек-лист — в запись смены (для журнала смен у руководителя).
+  if (isSupabaseConfigured && supabase) {
+    const { error } = await supabase.from("shifts").update({ [roleChecklistColumn(role, "open")]: ticked }).eq("id", shiftStore.get().id);
+    if (error) logSyncError("openShift:checklist", error);
+  }
+  // Штраф за опоздание теперь считается по фото прихода (recordArrival), не по открытию зоны.
   return true;
 }
 
@@ -1969,6 +1977,11 @@ export async function closeShift(role: StaffRole, closedBy: string, handoverNote
   const before = shiftStore.get();
   const otherStillOpen = !!before[otherRole].openedAt && !before[otherRole].closedAt;
   if (!(await syncRoleClaim(role, "close", closedAt))) return false;
+  if (isSupabaseConfigured && supabase) {
+    const rowId = before[role].rowId || before.id;
+    const { error } = await supabase.from("shifts").update({ [roleChecklistColumn(role, "close")]: before[role].closeChecklist }).eq("id", rowId);
+    if (error) logSyncError("closeShift:checklist", error);
+  }
 
   shiftStore.update((shift) => ({
     ...shift,
@@ -2170,11 +2183,14 @@ export async function recordArrival(role: WorkRole, photoBlob: Blob): Promise<{ 
   if (!isSupabaseConfigured || !supabase) return { ok: true, openedAt };
   const { error } = await supabase
     .from("staff_arrivals")
-    .upsert({ staff_id: me.id, role, date: businessDateIso(), opened_at: openedAt }, { onConflict: "staff_id,date" });
+    .upsert({ staff_id: me.id, role, date: businessDateIso(), opened_at: openedAt }, { onConflict: "staff_id,date", ignoreDuplicates: true });
   if (error) {
     logSyncError("recordArrival", error);
     return { ok: false, openedAt };
   }
+  // Приход фиксируется один раз за день: если уже был — берём первое время.
+  const { data: arr } = await supabase.from("staff_arrivals").select("opened_at").eq("staff_id", me.id).eq("date", businessDateIso()).maybeSingle();
+  if (arr?.opened_at && arr.opened_at !== openedAt) return { ok: true, openedAt: arr.opened_at };
   const path = `arrivals/${me.id}-${Date.now()}.jpg`;
   const up = await supabase.storage.from("shift-photos").upload(path, photoBlob, { contentType: "image/jpeg" });
   if (up.error) {
@@ -3980,4 +3996,67 @@ export function rememberPhoto(hash: string) {
     .from("photo_fingerprints")
     .insert({ hash, staff_id: me.id || null, staff_name: me.name || null })
     .then(({ error }) => error && logSyncError("rememberPhoto", error));
+}
+
+// --- Журнал смен по дням (руководитель, фидбек Никиты 29.11.2026) ---
+
+export interface JournalZone {
+  role: WorkRole;
+  staffName?: string;
+  arrivedAt?: string;
+  openedAt?: string;
+  closedAt?: string;
+  closedBy?: string;
+  openChecklist?: ChecklistItem[];
+  closeChecklist?: ChecklistItem[];
+}
+export interface JournalDay {
+  date: string; // бизнес-день YYYY-MM-DD
+  zones: JournalZone[];
+}
+
+/** Смены за последние N бизнес-дней: бар/кальяны из shifts (с чек-листами), остальные — из staff_arrivals. */
+export async function fetchShiftJournal(days = 14): Promise<JournalDay[]> {
+  if (!isSupabaseConfigured || !supabase) return [];
+  const since = new Date(Date.now() - (days + 1) * 86400000).toISOString();
+  const sinceDate = since.slice(0, 10);
+  const [sh, arr] = await Promise.all([
+    supabase.from("shifts").select("*").gte("created_at", since).order("created_at", { ascending: false }),
+    supabase.from("staff_arrivals").select("staff_id, role, date, opened_at, closed_at").gte("date", sinceDate),
+  ]);
+  if (sh.error) logSyncError("fetchShiftJournal:shifts", sh.error);
+  if (arr.error) logSyncError("fetchShiftJournal:arrivals", arr.error);
+  const names = new Map(listStaffDirectory().map((s) => [s.id, s.name]));
+  const nm = (id?: string | null) => (id ? names.get(id) ?? staffNameById.get(id) : undefined);
+  const byDay = new Map<string, JournalZone[]>();
+  const push = (date: string, z: JournalZone) => byDay.set(date, [...(byDay.get(date) ?? []), z]);
+  const arrivals = (arr.data ?? []) as { staff_id: string; role: WorkRole; date: string; opened_at: string; closed_at: string | null }[];
+
+  for (const r of (sh.data ?? []) as Record<string, any>[]) {
+    for (const z of ["bar", "hookah"] as const) {
+      if (!r[`${z}_opened_at`]) continue;
+      const date = businessDateIso(new Date(r[`${z}_opened_at`]));
+      const staffId = r[`${z}_opened_by`] as string | null;
+      const arrival = arrivals.find((a) => a.staff_id === staffId && a.date === date);
+      push(date, {
+        role: z,
+        staffName: nm(staffId),
+        arrivedAt: arrival?.opened_at,
+        openedAt: r[`${z}_opened_at`],
+        closedAt: r[`${z}_closed_at`] ?? undefined,
+        closedBy: nm(r[`${z}_closed_by`]),
+        openChecklist: r[`${z}_open_checklist`] ?? undefined,
+        closeChecklist: r[`${z}_close_checklist`] ?? undefined,
+      });
+    }
+  }
+  for (const a of arrivals) {
+    if (a.role === "bar" || a.role === "hookah") continue;
+    push(a.date, { role: a.role, staffName: nm(a.staff_id), arrivedAt: a.opened_at, openedAt: a.opened_at, closedAt: a.closed_at ?? undefined });
+  }
+  const order: WorkRole[] = ["bar", "hookah", "waiter", "kitchen", "cleaning"];
+  return [...byDay.entries()]
+    .sort((x, y) => y[0].localeCompare(x[0]))
+    .slice(0, days)
+    .map(([date, zones]) => ({ date, zones: zones.sort((p, q) => order.indexOf(p.role) - order.indexOf(q.role)) }));
 }

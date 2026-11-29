@@ -29,7 +29,7 @@ interface CapturedPhoto {
 }
 
 /** Одно окно для фото смены: первое обязательно, можно добавить до MAX_SHIFT_PHOTOS. */
-function PhotoSet({ photos, onChange, max = MAX_SHIFT_PHOTOS }: { photos: CapturedPhoto[]; onChange: (next: CapturedPhoto[]) => void; max?: number }) {
+function PhotoSet({ photos, onChange, max = MAX_SHIFT_PHOTOS, optional = false }: { photos: CapturedPhoto[]; onChange: (next: CapturedPhoto[]) => void; max?: number; optional?: boolean }) {
   return (
     <div>
       {photos.length > 0 && (
@@ -52,7 +52,7 @@ function PhotoSet({ photos, onChange, max = MAX_SHIFT_PHOTOS }: { photos: Captur
       {photos.length < max && (
         <CameraCapture
           onCapture={(url, blob) => onChange([...photos, { url, blob }])}
-          label={photos.length === 0 ? "Сделать фото (обязательно)" : `Добавить фото (${photos.length} из ${max})`}
+          label={photos.length === 0 ? (optional ? "Добавить фото" : "Сделать фото (обязательно)") : `Добавить фото (${photos.length} из ${max})`}
         />
       )}
     </div>
@@ -227,6 +227,16 @@ function ZoneShift() {
   const [closePhotos, setClosePhotos] = useState<CapturedPhoto[]>([]);
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState("");
+  // Шаг 1 — пришёл: фото в заведении (время прихода, от него считается опоздание).
+  // Шаг 2 — чек-лист и открытие зоны (фидбек Никиты 29.11.2026).
+  const [arrivedAt, setArrivedAt] = useState<string | undefined>();
+  const [arrivalLoaded, setArrivalLoaded] = useState(false);
+  const [arrivalPhoto, setArrivalPhoto] = useState<CapturedPhoto | undefined>();
+  useEffect(() => {
+    fetchMyShiftTimesToday()
+      .then((t) => setArrivedAt(t.openedAt))
+      .finally(() => setArrivalLoaded(true));
+  }, []);
 
   const roleShift = role === "bar" ? shift.bar : shift.hookah;
 
@@ -235,7 +245,7 @@ function ZoneShift() {
     setCurrentStaffRole(next);
   }
 
-  const openReady = isChecklistComplete(roleShift.openChecklist) && openPhotos.length >= 1;
+  const openReady = isChecklistComplete(roleShift.openChecklist) && !!arrivedAt;
   const closeReady = isChecklistComplete(roleShift.closeChecklist) && closePhotos.length >= 1;
 
   // У каждой зоны (бар/кальяны) своё открытие и закрытие, по отметке самой
@@ -294,15 +304,46 @@ function ZoneShift() {
         ))}
       </div>
 
-      {showOpenChecklist && (
+      {showOpenChecklist && arrivalLoaded && !arrivedAt && (
         <>
-          <h2>Чек-лист открытия — {ROLE_LABELS[role]}</h2>
+          <h2>Шаг 1. Вы на месте</h2>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+            Сфотографируйтесь в заведении — по этому фото фиксируется время прихода. Потом откроется чек-лист.
+          </div>
+          <CameraCapture previewUrl={arrivalPhoto?.url} onCapture={(url, blob) => setArrivalPhoto({ url, blob })} label="Сфотографироваться в заведении" />
+          <button
+            className="btn primary"
+            style={{ marginTop: 12 }}
+            disabled={!arrivalPhoto || sending}
+            onClick={async () => {
+              if (!arrivalPhoto) return;
+              setSending(true);
+              setSendError("");
+              const res = await recordArrival(role, arrivalPhoto.blob);
+              setSending(false);
+              if (!res.ok) return setSendError("Не получилось отправить — проверьте интернет и попробуйте ещё раз.");
+              setArrivedAt(res.openedAt);
+              setArrivalPhoto(undefined);
+            }}
+          >
+            {sending ? "Отправляем…" : arrivalPhoto ? "Я на месте" : "Сделайте фото"}
+          </button>
+          {sendError && <div style={{ color: "var(--danger, #e5484d)", fontSize: 13, marginTop: 8 }}>{sendError}</div>}
+        </>
+      )}
+
+      {showOpenChecklist && arrivedAt && (
+        <>
+          <div className="muted" style={{ fontSize: 13, margin: "12px 0 0" }}>
+            ✓ Вы на месте с {new Date(arrivedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
+          </div>
+          <h2>Шаг 2. Чек-лист открытия — {ROLE_LABELS[role]}</h2>
           <ChecklistGroups items={roleShift.openChecklist} onToggle={(id) => toggleOpenChecklistItem(role, id)} />
 
           <div className="eyebrow" style={{ marginTop: 8 }}>
-            Фото на месте (со штампом даты и времени, уходит руководителю в Telegram)
+            Фото зоны (по желанию, уходят руководителю в Telegram)
           </div>
-          <PhotoSet photos={openPhotos} onChange={setOpenPhotos} max={role === "bar" ? MAX_BAR_PHOTOS : MAX_SHIFT_PHOTOS} />
+          <PhotoSet photos={openPhotos} onChange={setOpenPhotos} max={role === "bar" ? MAX_BAR_PHOTOS : MAX_SHIFT_PHOTOS} optional />
 
           <button
             className="btn primary"
@@ -317,7 +358,7 @@ function ZoneShift() {
               setOpenPhotos([]);
             }}
           >
-            {sending ? "Отправляем фото…" : openReady ? "Отправить" : !isChecklistComplete(roleShift.openChecklist) ? "Отметьте все пункты" : "Сделайте хотя бы одно фото"}
+            {sending ? "Открываем…" : openReady ? "Открыть смену" : "Отметьте все пункты"}
           </button>
           {sendError && <div style={{ color: "var(--danger, #e5484d)", fontSize: 13, marginTop: 8 }}>{sendError}</div>}
         </>

@@ -8,6 +8,7 @@ import MixView from "@/screens/master/MixView";
 import Shift from "@/screens/staff/Shift";
 import Problems from "@/screens/staff/Problems";
 import Settings from "@/screens/manager/Settings";
+import ShiftJournal from "@/screens/manager/ShiftJournal";
 import Tasks from "@/screens/staff/Tasks";
 import Board from "@/screens/staff/Board";
 import Dashboard from "@/screens/employee/Dashboard";
@@ -166,6 +167,7 @@ function ManagerNav({ onNavigate }: { onNavigate: () => void }) {
       {isOwner() && link("/manager/managers", "🔑", "Руководители")}
 
       <div className="drawer-nav-heading">Операционка</div>
+      {link("/manager/shifts", "🕘", "Журнал смен")}
       {link("/manager/board", "🪑", "Борд")}
       {link("/manager/tasks", "📋", "Задачи")}
       {link("/manager/tech", "🧽", "Тех. задачи")}
@@ -337,6 +339,7 @@ function RoleShell() {
         <Route path="/manager/managers" element={<ManagersAdmin />} />
         <Route path="/manager/problems" element={<Problems />} />
         <Route path="/manager/settings" element={<Settings />} />
+        <Route path="/manager/shifts" element={<ShiftJournal />} />
         <Route path="/manager/tasks" element={<Tasks backTo="/manager/summary" />} />
         <Route path="/manager/board" element={<Board />} />
 
