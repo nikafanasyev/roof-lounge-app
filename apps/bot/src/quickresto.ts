@@ -1898,3 +1898,96 @@ export function scheduleUnclosedZoneCheck(send: (text: string) => Promise<unknow
   }
   scheduleNext();
 }
+
+// --- Недельный штраф за невыполненные тех. задачи (запрос Никиты 29.11.2026) ---
+// Понедельник 11:30 МСК: за прошедшую неделю (пн–вс) каждая тех. задача
+// (tech_tasks), не отмеченная выполненной (cleaning_log: done_at сотрудника или
+// approved_at руководителя) — автоматический штраф 500 ₽ тому, кто в тот день
+// стоял в графике на эту роль. Повторный запуск не дублирует (метка в причине).
+const TECH_FINE = 500;
+const TECH_ROLE_TO_WORK: Record<string, WorkRole> = { "Бар": "bar", "Кальянный мастер": "hookah", "Кухня": "kitchen", "Уборщица": "cleaning" };
+
+function addDaysIso(iso: string, n: number): string {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+const dayNum = (iso: string) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 86400000);
+
+export async function fineUndoneTechTasks(supabase: SupabaseClient, mondayIso: string): Promise<string[]> {
+  const sundayIso = addDaysIso(mondayIso, 6);
+  const [tasksRes, logRes, schedRes] = await Promise.all([
+    supabase.from("tech_tasks").select("id, role, title, start_date, every_days").eq("active", true),
+    supabase.from("cleaning_log").select("role, task, log_date, done_at, done_by, approved_at").gte("log_date", mondayIso).lte("log_date", sundayIso),
+    supabase.from("schedule_entries").select("staff_id, role, date").gte("date", mondayIso).lte("date", sundayIso),
+  ]);
+  if (tasksRes.error) throw tasksRes.error;
+  if (logRes.error) throw logRes.error;
+  if (schedRes.error) throw schedRes.error;
+  const done = new Set(
+    ((logRes.data ?? []) as Record<string, any>[]).filter((r) => (r.done_by && r.done_at) || r.approved_at).map((r) => `${String(r.log_date).slice(0, 10)}|${r.role}|${r.task}`),
+  );
+  const lines: string[] = [];
+  for (const t of (tasksRes.data ?? []) as Record<string, any>[]) {
+    const workRole = TECH_ROLE_TO_WORK[t.role as string];
+    for (let i = 0; i < 7; i++) {
+      const day = addDaysIso(mondayIso, i);
+      const diff = dayNum(day) - dayNum(String(t.start_date).slice(0, 10));
+      const occurs = diff >= 0 && (t.every_days > 0 ? diff % t.every_days === 0 : diff === 0);
+      if (!occurs || done.has(`${day}|${t.role}|${t.title}`)) continue;
+      // Если задача выполнена в другой день этой недели (перенос) — тоже не штрафуем:
+      // отметка ставится на исходную дату, так что проверка выше это уже учитывает.
+      const staffId = ((schedRes.data ?? []) as Record<string, any>[]).find((e) => String(e.date).slice(0, 10) === day && e.role === workRole)?.staff_id as string | undefined;
+      if (!staffId) continue; // в графике никого — штрафовать некого
+      const tag = `[tech:${t.id}:${day}]`;
+      const { data: existing } = await supabase.from("adjustments").select("id").eq("staff_id", staffId).like("reason", `%${tag}%`).limit(1);
+      if (existing?.length) continue;
+      const [, mm, dd] = day.split("-");
+      const { error } = await supabase.from("adjustments").insert({
+        staff_id: staffId,
+        type: "fine",
+        amount: TECH_FINE,
+        reason: `Не выполнена тех. задача за неделю: «${t.title}» (${dd}.${mm}) ${tag}`,
+        date: day,
+      });
+      if (error) {
+        console.error("Тех. задачи: не удалось записать штраф:", error.message);
+        continue;
+      }
+      lines.push(`• ${await fetchStaffName(supabase, staffId)} — «${t.title}» (${dd}.${mm}): ${TECH_FINE} ₽`);
+    }
+  }
+  return lines;
+}
+
+/** Каждый понедельник в 11:30 МСК — штрафы за невыполненные тех. задачи прошлой недели. */
+export function scheduleWeeklyTechFines(send: (text: string) => Promise<unknown>) {
+  const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+  function scheduleNext() {
+    const msk = new Date(Date.now() + 3 * 3600_000);
+    const target = new Date(Date.UTC(msk.getUTCFullYear(), msk.getUTCMonth(), msk.getUTCDate(), 11, 30, 0));
+    const toMonday = (8 - target.getUTCDay()) % 7; // 1 = понедельник
+    target.setUTCDate(target.getUTCDate() + toMonday);
+    if (target.getTime() <= msk.getTime()) target.setUTCDate(target.getUTCDate() + 7);
+    const delay = target.getTime() - msk.getTime();
+    setTimeout(async () => {
+      try {
+        const todayMsk = new Date(Date.now() + 3 * 3600_000).toISOString().slice(0, 10);
+        const lastMonday = addDaysIso(todayMsk, -7);
+        const lines = await fineUndoneTechTasks(supabase, lastMonday);
+        const [, m1, d1] = lastMonday.split("-");
+        const [, m2, d2] = addDaysIso(lastMonday, 6).split("-");
+        await send(
+          lines.length
+            ? `🧽 Невыполненные тех. задачи за ${d1}.${m1}–${d2}.${m2} — штрафы начислены автоматически:\n${lines.join("\n")}\n\nОтменить ошибочный штраф: «Руководитель» → «Штрафы» → удалить с причиной.`
+            : `🧽 Тех. задачи за ${d1}.${m1}–${d2}.${m2}: всё выполнено, штрафов нет.`,
+        );
+      } catch (err) {
+        console.error("Тех. задачи: ошибка недельной проверки:", err);
+      }
+      scheduleNext();
+    }, delay);
+    console.log(`Тех. задачи: недельная проверка через ${Math.round(delay / 3600000)} ч (пн 11:30 МСК)`);
+  }
+  scheduleNext();
+}
