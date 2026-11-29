@@ -3879,6 +3879,9 @@ export interface TechMark {
 export const techMarksStore = new Store<Record<string, TechMark>>({});
 const techMarkKey = (date: string, role: string, task: string) => `${date}::${role}::${task}`;
 
+/** Какой диапазон дат отметок уже загружен (чтобы не показывать «перенесено» до загрузки). */
+let techMarksLoaded: { from: string; to: string } | null = null;
+
 export async function loadTechMarks(fromIso: string, toIso: string) {
   if (!isSupabaseConfigured || !supabase) return;
   const { data, error } = await supabase
@@ -3887,6 +3890,7 @@ export async function loadTechMarks(fromIso: string, toIso: string) {
     .gte("log_date", fromIso)
     .lte("log_date", toIso);
   if (error) return logSyncError("loadTechMarks", error);
+  if (!techMarksLoaded || fromIso <= techMarksLoaded.from) techMarksLoaded = { from: fromIso, to: toIso > (techMarksLoaded?.to ?? "") ? toIso : techMarksLoaded!.to };
   techMarksStore.update((cur) => {
     const next = { ...cur };
     for (const k of Object.keys(next)) {
@@ -4082,4 +4086,48 @@ export async function saveMyArrivalChecklist(items: ChecklistItem[]): Promise<bo
   const { error } = await supabase.from("staff_arrivals").update({ checklist: items }).eq("staff_id", getStaffProfile().id).eq("date", businessDateIso());
   if (error) logSyncError("saveMyArrivalChecklist", error);
   return !error;
+}
+
+
+// --- Перенос невыполненных тех. задач (фидбек Никиты 29.11.2026) ---
+// Задача, не отмеченная выполненной в свой день, переносится на следующие дни
+// той же недели (пн–вс). Отметка ставится на исходную дату задачи. Не сделанные
+// до конца недели — автоматический штраф 500 ₽ (бот, понедельник 11:30).
+
+export interface DatedTechTask extends TodayCleaningTask {
+  date: string; // исходная дата задачи
+  carried: boolean;
+}
+
+export function mondayOfIso(dateIso: string): string {
+  const [y, m, d] = dateIso.split("-").map(Number);
+  const dt = new Date(y, m - 1, d, 12);
+  dt.setDate(dt.getDate() - ((dt.getDay() + 6) % 7));
+  return localDateIso(dt);
+}
+
+export function isTechMarkDone(mark?: TechMark): boolean {
+  return !!(mark?.doneAt || mark?.approvedAt);
+}
+
+/** Задачи роли на сегодня + невыполненные с прошлых дней этой недели. */
+export function getTechTasksWithCarry(roleKey: string, todayIso: string): DatedTechTask[] {
+  const today = getTechTasksForRoleOnDate(roleKey, todayIso).map((t) => ({ ...t, date: todayIso, carried: false }));
+  const monday = mondayOfIso(todayIso);
+  const loaded = techMarksLoaded && techMarksLoaded.from <= monday && techMarksLoaded.to >= todayIso;
+  if (!loaded || monday === todayIso) return today;
+  const carried: DatedTechTask[] = [];
+  const [y, m, d] = monday.split("-").map(Number);
+  for (let i = 0; ; i++) {
+    const day = localDateIso(new Date(y, m - 1, d + i, 12));
+    if (day >= todayIso) break;
+    for (const t of getTechTasksForRoleOnDate(roleKey, day)) {
+      if (isTechMarkDone(techMarkFor(day, roleKey, t.task))) continue;
+      // Та же задача стоит и на сегодня — не дублируем, достаточно сегодняшней.
+      if (today.some((x) => x.task === t.task)) continue;
+      const [, mm, dd] = day.split("-");
+      carried.push({ task: t.task, note: `не сделано ${dd}.${mm} — перенесено`, date: day, carried: true });
+    }
+  }
+  return [...carried, ...today];
 }

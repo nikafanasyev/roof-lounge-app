@@ -13,7 +13,7 @@ import {
 } from "@/data/repo";
 import CameraCapture from "@/components/CameraCapture";
 import { isCurrentUserManager } from "@/lib/telegram";
-import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, shiftTimesFor, fetchMyArrivalChecklist, saveMyArrivalChecklist, SIMPLE_ROLE_CHECKLISTS, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
+import { businessDateIso, fetchMyArrivalToday, fetchMyShiftTimesToday, fetchTodayArrivals, getTechTasksForRoleOnDate, getTechTasksWithCarry, mondayOfIso, loadTechMarks, markTechTaskDoneByStaff, techMarkFor, techMarksStore, techTasksStore, recordArrival, recordDeparture, shiftTimesFor, fetchMyArrivalChecklist, saveMyArrivalChecklist, SIMPLE_ROLE_CHECKLISTS, scheduleStore, sendTechPhotos, staffProfileStore, techRoleKeyForWorkRole } from "@/data/repo";
 import type { TodayArrival } from "@/data/repo";
 import { ROLE_LABELS as ALL_ROLE_LABELS } from "@/lib/roles";
 import type { ChecklistItem, StaffRole, WorkRole } from "@/types";
@@ -59,14 +59,23 @@ function PhotoSet({ photos, onChange, max = MAX_SHIFT_PHOTOS, optional = false }
   );
 }
 
-/** Отправка фото выполнения тех. задачи руководителю (до трёх фото, минимум одно). */
-function TechPhotoSender({ role, task }: { role: WorkRole; task: string }) {
+/** Отметки тех. задач за текущую неделю — для переноса невыполненных (подписка + загрузка). */
+function useTechWeekMarks() {
   useStore(techMarksStore);
   useStore(techTasksStore);
-  const today = businessDateIso();
+  useEffect(() => {
+    loadTechMarks(mondayOfIso(businessDateIso()), businessDateIso());
+  }, []);
+}
+
+/** Отправка фото выполнения тех. задачи руководителю (до трёх фото, минимум одно). */
+function TechPhotoSender({ role, task, date }: { role: WorkRole; task: string; date?: string }) {
+  useStore(techMarksStore);
+  useStore(techTasksStore);
+  const today = date ?? businessDateIso();
   const roleKey = techRoleKeyForWorkRole(role) ?? "";
   useEffect(() => {
-    loadTechMarks(today, today);
+    loadTechMarks(mondayOfIso(businessDateIso()), businessDateIso());
   }, [today]);
   const mark = techMarkFor(today, roleKey, task);
   const [open, setOpen] = useState(false);
@@ -224,6 +233,7 @@ function ChecklistGroups({
 
 function ZoneShift() {
   const shift = useStore(shiftStore);
+  useTechWeekMarks();
   const [role, setRole] = useState<StaffRole>(getCurrentStaffRole);
   const [handoverNote, setHandoverNote] = useState("");
   const [openPhotos, setOpenPhotos] = useState<CapturedPhoto[]>([]);
@@ -268,7 +278,7 @@ function ZoneShift() {
   const canCloseZone = isCurrentUserManager() || (roleShift.openedBy ? roleShift.openedBy === myName : scheduledHere);
   const showCloseChecklist = roleOpened && !roleClosed && canCloseZone;
   const techKey = techRoleKeyForWorkRole(role);
-  const techTasks = techKey ? getTechTasksForRoleOnDate(techKey, businessDateIso()) : [];
+  const techTasks = techKey ? getTechTasksWithCarry(techKey, businessDateIso()) : [];
 
   return (
     <div className="screen">
@@ -382,7 +392,7 @@ function ZoneShift() {
                   {t.note}
                 </div>
               </div>
-              <TechPhotoSender role={role} task={t.task} />
+              <TechPhotoSender role={role} task={t.task} date={t.date} />
             </div>
           ))}
         </>
@@ -458,6 +468,7 @@ function ZoneShift() {
  * и одно фото ухода, чек-листы и тех. задачи всех ролей (фидбек Никиты 29.11.2026).
  */
 function SimpleShift({ roles }: { roles: SimpleRole[] }) {
+  useTechWeekMarks();
   // Приход записываем под ролью с самым ранним началом смены — от неё считается опоздание.
   const role = [...roles].sort((a, b) => shiftTimesFor(a, businessDateIso()).start.localeCompare(shiftTimesFor(b, businessDateIso()).start))[0];
   const [openedAt, setOpenedAt] = useState<string | undefined>();
@@ -476,7 +487,7 @@ function SimpleShift({ roles }: { roles: SimpleRole[] }) {
   }, [role]);
   const techByRole = roles.map((r) => {
     const key = techRoleKeyForWorkRole(r);
-    return { role: r, tasks: key ? getTechTasksForRoleOnDate(key, businessDateIso()) : [] };
+    return { role: r, tasks: key ? getTechTasksWithCarry(key, businessDateIso()) : [] };
   });
   const techTotal = techByRole.reduce((n, x) => n + x.tasks.length, 0);
 
@@ -558,7 +569,7 @@ function SimpleShift({ roles }: { roles: SimpleRole[] }) {
                     {t.note}
                   </div>
                 </div>
-                <TechPhotoSender role={r} task={t.task} />
+                <TechPhotoSender role={r} task={t.task} date={t.date} />
               </div>
             )),
           )}
