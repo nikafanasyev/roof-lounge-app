@@ -2288,6 +2288,7 @@ export async function sendTechPhotos(role: WorkRole, task: string, photoBlobs: B
 
 export interface TodayArrival {
   role: WorkRole;
+  staffId?: string;
   staffName?: string;
   openedAt: string;
   closedAt?: string;
@@ -2298,7 +2299,7 @@ export async function fetchTodayArrivals(): Promise<TodayArrival[]> {
   if (!isSupabaseConfigured || !supabase) return [];
   const { data, error } = await supabase
     .from("staff_arrivals")
-    .select("role, opened_at, closed_at, staff:staff_id(name)")
+    .select("role, staff_id, opened_at, closed_at, staff:staff_id(name)")
     .eq("date", businessDateIso());
   if (error) {
     logSyncError("fetchTodayArrivals", error);
@@ -2306,6 +2307,7 @@ export async function fetchTodayArrivals(): Promise<TodayArrival[]> {
   }
   return (data ?? []).map((r: any) => ({
     role: r.role as WorkRole,
+    staffId: r.staff_id ?? undefined,
     staffName: (Array.isArray(r.staff) ? r.staff[0]?.name : r.staff?.name) ?? undefined,
     openedAt: r.opened_at,
     closedAt: r.closed_at ?? undefined,
@@ -4067,8 +4069,8 @@ export const SIMPLE_ROLE_CHECKLISTS: Partial<Record<WorkRole, ChecklistItem[]>> 
   kitchen: [{ id: "kitchen-o-1", section: "Открытие смены", label: "Написать стоп-лист", done: false }],
 };
 
-export async function fetchMyArrivalChecklist(role: WorkRole): Promise<ChecklistItem[]> {
-  const base = (SIMPLE_ROLE_CHECKLISTS[role] ?? []).map((i) => ({ ...i }));
+export async function fetchMyArrivalChecklist(roles: WorkRole[]): Promise<ChecklistItem[]> {
+  const base = roles.flatMap((r) => SIMPLE_ROLE_CHECKLISTS[r] ?? []).map((i) => ({ ...i }));
   if (!base.length || !isSupabaseConfigured || !supabase) return base;
   const { data } = await supabase.from("staff_arrivals").select("checklist").eq("staff_id", getStaffProfile().id).eq("date", businessDateIso()).maybeSingle();
   const saved = (data?.checklist ?? []) as ChecklistItem[];
