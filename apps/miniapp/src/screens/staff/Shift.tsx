@@ -247,7 +247,12 @@ function ZoneShift() {
   // Закрыть зону может тот, кто её открыл, или руководитель — чтобы сотрудник
   // не закрывал чужую зону (фидбек Никиты 19.11.2026).
   const myName = getStaffProfile().name;
-  const canCloseZone = !roleShift.openedBy || roleShift.openedBy === myName || isCurrentUserManager();
+  // Если неизвестно, кто открыл зону, закрыть её может только тот, кто стоит на неё
+  // в графике сегодня, или руководитель (фидбек Никиты 29.11.2026).
+  const scheduledHere = scheduleStore
+    .get()
+    .some((e) => e.staffId === getStaffProfile().id && e.role === role && e.date.slice(0, 10) === businessDateIso());
+  const canCloseZone = isCurrentUserManager() || (roleShift.openedBy ? roleShift.openedBy === myName : scheduledHere);
   const showCloseChecklist = roleOpened && !roleClosed && canCloseZone;
   const techKey = techRoleKeyForWorkRole(role);
   const techTasks = techKey ? getTechTasksForRoleOnDate(techKey, businessDateIso()) : [];
@@ -308,7 +313,7 @@ function ZoneShift() {
               setSendError("");
               const ok = await openShift(role, getStaffProfile().name, openPhotos.map((x) => x.blob));
               setSending(false);
-              if (!ok) return setSendError("Фото не отправились — проверьте интернет и нажмите «Отправить» ещё раз. Не закрывайте приложение, пока идёт отправка.");
+              if (!ok) return setSendError("Не получилось отправить — проверьте интернет и нажмите «Отправить» ещё раз. Не закрывайте приложение, пока идёт отправка.");
               setOpenPhotos([]);
             }}
           >
@@ -341,7 +346,7 @@ function ZoneShift() {
 
       {roleOpened && !roleClosed && !canCloseZone && (
         <div className="card muted" style={{ marginTop: 12 }}>
-          Зону «{ROLE_LABELS[role]}» открыл(а) {roleShift.openedBy}. Закрыть её может он(а) или руководитель.
+          Зону «{ROLE_LABELS[role]}» открыл(а) {roleShift.openedBy ?? "другой сотрудник"}. Закрыть её может он(а), тот, кто стоит на неё в графике, или руководитель.
         </div>
       )}
 
@@ -373,7 +378,7 @@ function ZoneShift() {
               setSendError("");
               const ok = await closeShift(role, getStaffProfile().name, handoverNote || undefined, closePhotos.map((x) => x.blob));
               setSending(false);
-              if (!ok) return setSendError("Фото не отправились — проверьте интернет и нажмите «Отправить» ещё раз. Не закрывайте приложение, пока идёт отправка.");
+              if (!ok) return setSendError("Не получилось отправить — проверьте интернет и нажмите «Отправить» ещё раз. Не закрывайте приложение, пока идёт отправка.");
               setClosePhotos([]);
               setHandoverNote("");
             }}
