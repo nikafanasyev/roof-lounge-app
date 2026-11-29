@@ -149,6 +149,8 @@ export type WorkRole = "bar" | "hookah" | "kitchen" | "cleaning" | "waiter";
 export interface RoleChecklists {
   openChecklist: ChecklistItem[];
   closeChecklist: ChecklistItem[];
+  /** Запись shifts, в которой открыта эта зона (закрытие пишется туда же). */
+  rowId?: string;
   openedBy?: string;
   openedAt?: string;
   closedBy?: string;

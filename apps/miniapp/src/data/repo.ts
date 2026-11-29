@@ -645,19 +645,19 @@ async function loadShift() {
     .from("shifts")
     .select("*")
     .order("created_at", { ascending: false })
-    .limit(5);
+    .limit(6);
   if (error) return logSyncError("loadShift", error);
   // Строки, где не открыта ни одна зона, раньше заводил бот по входу в Quick Resto —
   // они не смена приложения, пропускаем их (фидбек Никиты 20.11.2026).
-  const data = (rows ?? []).find((r) => r.bar_opened_at || r.hookah_opened_at) ?? (rows ?? [])[0] ?? null;
+  const all = rows ?? [];
+  const data = all.find((r) => r.bar_opened_at || r.hookah_opened_at) ?? all[0] ?? null;
   if (!data) return; // смен ещё не было — оставляем закрытую заготовку из seed
   const prev = shiftStore.get();
+  const dayOf = (r: { opened_at?: string | null; created_at?: string | null }) => businessDateIso(new Date(r.opened_at ?? r.created_at ?? Date.now()));
   // Последняя смена из прошлого бизнес-дня (день меняется в 11:00) — показываем новую
-  // пустую смену, даже если вчерашнюю «смену в зале» не закрыли (например, обе зоны
-  // закрыли, а общий статус остался «открыта» — фидбек Никиты 26.11.2026). Иначе у
-  // зон нет кнопки «Открыть» и открыть смену утром нельзя.
-  const lastTs = new Date(data.opened_at ?? data.created_at ?? Date.now());
-  if (businessDateIso(lastTs) !== businessDateIso()) {
+  // пустую смену, даже если вчерашнюю «смену в зале» не закрыли. Иначе у зон нет
+  // кнопки «Открыть» и открыть смену утром нельзя (фидбек Никиты 26.11.2026).
+  if (dayOf(data) !== businessDateIso()) {
     // Уже открыли новую смену локально и ждём ответ Supabase — не сбрасываем.
     if (prev.status === "open" && prev.openedAt && businessDateIso(new Date(prev.openedAt)) === businessDateIso()) return;
     const clear = (items: ChecklistItem[]) => items.map((i) => ({ ...i, done: false }));
@@ -669,13 +669,19 @@ async function loadShift() {
     });
     return;
   }
-  // Все открытые зоны закрыты — смена в зале закрыта, даже если общий closed_at не
-  // записался (закрывали с двух телефонов, и у второго было старое состояние).
-  const zonesOpened = [data.bar_opened_at, data.hookah_opened_at].filter(Boolean).length;
-  const zonesStillOpen = (data.bar_opened_at && !data.bar_closed_at ? 1 : 0) + (data.hookah_opened_at && !data.hookah_closed_at ? 1 : 0);
+  // Зоны собираем со всех записей этого бизнес-дня: если бар и кальяны оказались в
+  // разных записях, обе зоны всё равно видны правильно (фидбек Никиты 29.11.2026).
+  const sameDay = all.filter((r) => dayOf(r) === dayOf(data));
+  const zoneRow = (z: "bar" | "hookah") => sameDay.find((r) => r[`${z}_opened_at`]) ?? data;
+  const barRow = zoneRow("bar");
+  const hookahRow = zoneRow("hookah");
+  const zoneOpen = (r: Record<string, unknown>, z: string) => !!r[`${z}_opened_at`] && !r[`${z}_closed_at`];
+  const zonesOpened = (barRow.bar_opened_at ? 1 : 0) + (hookahRow.hookah_opened_at ? 1 : 0);
+  const zonesStillOpen = (zoneOpen(barRow, "bar") ? 1 : 0) + (zoneOpen(hookahRow, "hookah") ? 1 : 0);
+  // Все открытые зоны закрыты — смена в зале закрыта, даже если общий closed_at не записался.
   const allZonesClosed = zonesOpened > 0 && zonesStillOpen === 0;
   if (allZonesClosed && !data.closed_at) {
-    const lastClose = [data.bar_closed_at, data.hookah_closed_at].filter(Boolean).sort().pop();
+    const lastClose = [barRow.bar_closed_at, hookahRow.hookah_closed_at].filter(Boolean).sort().pop();
     supabase!
       .from("shifts")
       .update({ closed_at: lastClose })
@@ -683,29 +689,25 @@ async function loadShift() {
       .is("closed_at", null)
       .then(({ error: e }) => e && logSyncError("loadShift:selfHeal", e));
   }
+  const name = (id: string | null | undefined) => (id ? staffNameById.get(id) ?? DEMO_STAFF_NAME : undefined);
+  const zone = (r: Record<string, any>, z: "bar" | "hookah", seedOpen: ChecklistItem[], seedClose: ChecklistItem[], prevZ: RoleChecklists): RoleChecklists => ({
+    rowId: r[`${z}_opened_at`] ? r.id : undefined,
+    openChecklist: dropTechItems(r[`${z}_open_checklist`]).length ? withNewSeedItems(dropTechItems(r[`${z}_open_checklist`]), seedOpen) : prevZ.openChecklist,
+    closeChecklist: dropTechItems(r[`${z}_close_checklist`]).length ? withNewSeedItems(dropTechItems(r[`${z}_close_checklist`]), seedClose) : prevZ.closeChecklist,
+    openedBy: name(r[`${z}_opened_by`]),
+    openedAt: r[`${z}_opened_at`] ?? undefined,
+    closedBy: name(r[`${z}_closed_by`]),
+    closedAt: r[`${z}_closed_at`] ?? undefined,
+  });
   shiftStore.set({
     id: data.id,
-    status: data.closed_at || allZonesClosed ? "closed" : data.opened_at ? "open" : "closed",
-    openedBy: data.opened_by ? staffNameById.get(data.opened_by) ?? DEMO_STAFF_NAME : undefined,
+    status: allZonesClosed || (data.closed_at && zonesStillOpen === 0) ? "closed" : zonesStillOpen > 0 || data.opened_at ? "open" : "closed",
+    openedBy: name(data.opened_by),
     openedAt: data.opened_at ?? undefined,
-    closedBy: data.closed_by ? staffNameById.get(data.closed_by) ?? DEMO_STAFF_NAME : undefined,
+    closedBy: name(data.closed_by),
     closedAt: data.closed_at ?? undefined,
-    bar: {
-      openChecklist: dropTechItems(data.bar_open_checklist).length ? withNewSeedItems(dropTechItems(data.bar_open_checklist), BAR_OPEN_CHECKLIST) : prev.bar.openChecklist,
-      closeChecklist: dropTechItems(data.bar_close_checklist).length ? withNewSeedItems(dropTechItems(data.bar_close_checklist), BAR_CLOSE_CHECKLIST) : prev.bar.closeChecklist,
-      openedBy: data.bar_opened_by ? staffNameById.get(data.bar_opened_by) ?? DEMO_STAFF_NAME : undefined,
-      openedAt: data.bar_opened_at ?? undefined,
-      closedBy: data.bar_closed_by ? staffNameById.get(data.bar_closed_by) ?? DEMO_STAFF_NAME : undefined,
-      closedAt: data.bar_closed_at ?? undefined,
-    },
-    hookah: {
-      openChecklist: dropTechItems(data.hookah_open_checklist).length ? withNewSeedItems(dropTechItems(data.hookah_open_checklist), HOOKAH_OPEN_CHECKLIST) : prev.hookah.openChecklist,
-      closeChecklist: dropTechItems(data.hookah_close_checklist).length ? withNewSeedItems(dropTechItems(data.hookah_close_checklist), HOOKAH_CLOSE_CHECKLIST) : prev.hookah.closeChecklist,
-      openedBy: data.hookah_opened_by ? staffNameById.get(data.hookah_opened_by) ?? DEMO_STAFF_NAME : undefined,
-      openedAt: data.hookah_opened_at ?? undefined,
-      closedBy: data.hookah_closed_by ? staffNameById.get(data.hookah_closed_by) ?? DEMO_STAFF_NAME : undefined,
-      closedAt: data.hookah_closed_at ?? undefined,
-    },
+    bar: zone(barRow, "bar", BAR_OPEN_CHECKLIST, BAR_CLOSE_CHECKLIST, prev.bar),
+    hookah: zone(hookahRow, "hookah", HOOKAH_OPEN_CHECKLIST, HOOKAH_CLOSE_CHECKLIST, prev.hookah),
     handoverNote: data.handover_note ?? undefined,
   });
 }
@@ -1751,16 +1753,29 @@ function roleStaffColumn(role: StaffRole, kind: "open" | "close"): string {
   return kind === "open" ? `${role}_opened_by` : `${role}_closed_by`;
 }
 
-function syncRoleClaim(role: StaffRole, kind: "open" | "close", at: string) {
-  if (!isSupabaseConfigured || !supabase) return;
-  supabase
-    .from("shifts")
-    .update({
-      [roleStaffColumn(role, kind)]: getStaffProfile().id,
-      [`${role}_${kind === "open" ? "opened_at" : "closed_at"}`]: at,
-    })
-    .eq("id", shiftStore.get().id)
-    .then(({ error }) => error && logSyncError("syncRoleClaim", error));
+/**
+ * Отметка открытия/закрытия зоны в базе — с подтверждением и повторами. Раньше
+ * отправлялась «в фоне»: если не доходила, на телефоне зона выглядела открытой,
+ * а в базе её не было (28.11 кальяны). Пишем в запись, где зона открыта.
+ */
+async function syncRoleClaim(role: StaffRole, kind: "open" | "close", at: string): Promise<boolean> {
+  if (!isSupabaseConfigured || !supabase) return true;
+  const s = shiftStore.get();
+  const rowId = (kind === "close" && s[role].rowId) || s.id;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 1200 * attempt));
+    const { data, error } = await supabase
+      .from("shifts")
+      .update({
+        [roleStaffColumn(role, kind)]: getStaffProfile().id || null,
+        [`${role}_${kind === "open" ? "opened_at" : "closed_at"}`]: at,
+      })
+      .eq("id", rowId)
+      .select("id");
+    if (!error && data && data.length === 1) return true;
+    logSyncError("syncRoleClaim", error ?? { message: `строка смены ${rowId} не найдена` });
+  }
+  return false;
 }
 
 /**
@@ -1774,7 +1789,7 @@ function syncRoleClaim(role: StaffRole, kind: "open" | "close", at: string) {
  * Supabase). Quick Resto по-прежнему опрашивается ботом и шлёт уведомления в
  * Telegram, но на статус в мини-аппе больше не влияет.
  */
-async function openVenueShiftIfNeeded(): Promise<string> {
+async function openVenueShiftIfNeeded(): Promise<string | null> {
   const current = shiftStore.get();
   if (current.status === "open") return current.id;
 
@@ -1824,7 +1839,9 @@ async function openVenueShiftIfNeeded(): Promise<string> {
 
   if (error || !data) {
     logSyncError("openVenueShiftIfNeeded", error);
-    return current.id;
+    // Смена в базе не создалась — откатываем «открыто», иначе зона откроется только на этом телефоне.
+    shiftStore.set(current);
+    return null;
   }
 
   const newId = data.id as string;
@@ -1922,14 +1939,15 @@ export function toggleCloseChecklistItem(role: StaffRole, itemId: string) {
  * кальяны), т.к. у каждой роли свой чек-лист и своё фото.
  */
 export async function openShift(role: StaffRole, openedBy: string, photoBlobs?: Blob | Blob[]): Promise<boolean> {
-  await openVenueShiftIfNeeded();
+  if ((await openVenueShiftIfNeeded()) === null) return false;
   // Сначала фото (дожидаемся), потом отметка зоны — чтобы зона не открылась без фото.
   const results = await Promise.all(toBlobList(photoBlobs).map((b, i) => uploadAndNotifyShiftPhoto(role, "open", b, openedBy, i)));
   if (results.some((ok) => !ok)) return false;
   const at = new Date().toISOString();
   // Каждая зона (бар/кальяны) открывается отдельно и своим сотрудником.
-  shiftStore.update((s) => ({ ...s, [role]: { ...s[role], openedBy, openedAt: at, closedBy: undefined, closedAt: undefined } }));
-  syncRoleClaim(role, "open", at);
+  // Сначала база (с подтверждением), потом экран — чтобы не было «открыто» только у себя.
+  if (!(await syncRoleClaim(role, "open", at))) return false;
+  shiftStore.update((s) => ({ ...s, [role]: { ...s[role], rowId: s.id, openedBy, openedAt: at, closedBy: undefined, closedAt: undefined } }));
   void proposeLateFine(role, new Date(at));
   return true;
 }
@@ -1950,6 +1968,7 @@ export async function closeShift(role: StaffRole, closedBy: string, handoverNote
   const otherRole: StaffRole = role === "bar" ? "hookah" : "bar";
   const before = shiftStore.get();
   const otherStillOpen = !!before[otherRole].openedAt && !before[otherRole].closedAt;
+  if (!(await syncRoleClaim(role, "close", closedAt))) return false;
 
   shiftStore.update((shift) => ({
     ...shift,
@@ -1957,7 +1976,6 @@ export async function closeShift(role: StaffRole, closedBy: string, handoverNote
     [role]: { ...shift[role], closedBy, closedAt },
     handoverNote: handoverNote ?? shift.handoverNote,
   }));
-  syncRoleClaim(role, "close", closedAt);
   if (!otherStillOpen) closeVenueShift(closedBy, closedAt, handoverNote);
   else if (handoverNote && isSupabaseConfigured && supabase) {
     supabase.from("shifts").update({ handover_note: handoverNote }).eq("id", before.id).then(({ error }) => error && logSyncError("closeShift:note", error));
