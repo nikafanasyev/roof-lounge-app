@@ -404,6 +404,18 @@ function ZoneShift() {
         </div>
       )}
 
+      {/* Зона уже открыта, а чек-лист открытия заполнен не до конца (открыли до обновления,
+          или добавили новый пункт, например «Написать стоп-лист») — можно дозаполнить. */}
+      {roleOpened && !roleClosed && canCloseZone && !isChecklistComplete(roleShift.openChecklist) && (
+        <>
+          <h2>Чек-лист открытия — дозаполнить</h2>
+          <div className="muted" style={{ fontSize: 13, marginTop: -6, marginBottom: 8 }}>
+            Отмечено {roleShift.openChecklist.filter((i) => i.done).length} из {roleShift.openChecklist.length}. Отметки сохраняются сразу.
+          </div>
+          <ChecklistGroups items={roleShift.openChecklist} onToggle={(id) => toggleOpenChecklistItem(role, id)} />
+        </>
+      )}
+
       {showCloseChecklist && (
         <>
           <h2>Чек-лист закрытия — {ROLE_LABELS[role]}</h2>
