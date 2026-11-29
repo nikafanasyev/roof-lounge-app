@@ -1739,7 +1739,8 @@ function syncChecklist(role: StaffRole, kind: "open" | "close", items: Checklist
   supabase
     .from("shifts")
     .update({ [roleChecklistColumn(role, kind)]: items })
-    .eq("id", shiftStore.get().id)
+    // Пишем в запись, где открыта зона (если зона в другой записи дня).
+    .eq("id", shiftStore.get()[role].rowId || shiftStore.get().id)
     .then(({ error }) => error && logSyncError("syncChecklist", error));
 }
 
