@@ -689,9 +689,12 @@ async function loadShift() {
       .is("closed_at", null)
       .then(({ error: e }) => e && logSyncError("loadShift:selfHeal", e));
   }
-  const name = (id: string | null | undefined) => (id ? staffNameById.get(id) ?? DEMO_STAFF_NAME : undefined);
+  // Без подстановки демо-имени: раньше неизвестный id показывался как «Никита Афанасьев»
+  // (фидбек 01.12.2026). Имена догружаются вместе со справочником сотрудников.
+  const name = (id: string | null | undefined) => (id ? staffNameById.get(id) : undefined);
   const zone = (r: Record<string, any>, z: "bar" | "hookah", seedOpen: ChecklistItem[], seedClose: ChecklistItem[], prevZ: RoleChecklists): RoleChecklists => ({
     rowId: r[`${z}_opened_at`] ? r.id : undefined,
+    openedById: r[`${z}_opened_by`] ?? undefined,
     openChecklist: dropTechItems(r[`${z}_open_checklist`]).length ? withNewSeedItems(dropTechItems(r[`${z}_open_checklist`]), seedOpen) : prevZ.openChecklist,
     closeChecklist: dropTechItems(r[`${z}_close_checklist`]).length ? withNewSeedItems(dropTechItems(r[`${z}_close_checklist`]), seedClose) : prevZ.closeChecklist,
     openedBy: name(r[`${z}_opened_by`]),
@@ -778,6 +781,8 @@ async function loadStaffDirectory() {
   const { data, error } = await supabase!.from("staff").select("*");
   if (error) return logSyncError("loadStaffDirectory", error);
   for (const r of data ?? []) staffNameById.set(r.id, r.name);
+  // Смена могла загрузиться раньше справочника — перечитываем, чтобы подставились имена.
+  if (isSupabaseConfigured && supabase) void loadShift();
   staffDirectoryStore.set(
     (data ?? []).map((r) => ({
       id: r.id,
@@ -1951,7 +1956,7 @@ export async function openShift(role: StaffRole, openedBy: string, photoBlobs?: 
   // Каждая зона (бар/кальяны) открывается отдельно и своим сотрудником.
   // Сначала база (с подтверждением), потом экран — чтобы не было «открыто» только у себя.
   if (!(await syncRoleClaim(role, "open", at))) return false;
-  shiftStore.update((s) => ({ ...s, [role]: { ...s[role], rowId: s.id, openedBy, openedAt: at, closedBy: undefined, closedAt: undefined } }));
+  shiftStore.update((s) => ({ ...s, [role]: { ...s[role], rowId: s.id, openedById: getStaffProfile().id, openedBy, openedAt: at, closedBy: undefined, closedAt: undefined } }));
   // Отмеченный чек-лист — в запись смены (для журнала смен у руководителя).
   if (isSupabaseConfigured && supabase) {
     const { error } = await supabase.from("shifts").update({ [roleChecklistColumn(role, "open")]: ticked }).eq("id", shiftStore.get().id);
@@ -2178,30 +2183,40 @@ export async function fetchMyArrivalToday(): Promise<string | undefined> {
 }
 
 /** Кнопка "Открыть смену" у кухни/клининга: фиксируем приход и шлём фото в чат открытия. */
+/**
+ * Отметка прихода «Я на месте». Сначала фото (с повторами), потом запись прихода —
+ * раньше приход записывался, даже если фото не ушло, и в чате его не было (01.12.2026).
+ */
 export async function recordArrival(role: WorkRole, photoBlob: Blob): Promise<{ ok: boolean; openedAt: string }> {
   const me = getStaffProfile();
   const openedAt = new Date().toISOString();
   if (!isSupabaseConfigured || !supabase) return { ok: true, openedAt };
-  const { error } = await supabase
-    .from("staff_arrivals")
-    .upsert({ staff_id: me.id, role, date: businessDateIso(), opened_at: openedAt }, { onConflict: "staff_id,date", ignoreDuplicates: true });
+  const date = businessDateIso();
+  // Уже отмечался сегодня — берём первое время, фото повторно не шлём.
+  const { data: existing } = await supabase.from("staff_arrivals").select("opened_at").eq("staff_id", me.id).eq("date", date).maybeSingle();
+  if (existing?.opened_at) return { ok: true, openedAt: existing.opened_at };
+  const path = `arrivals/${me.id}-${Date.now()}.jpg`;
+  let photoOk = false;
+  for (let attempt = 0; attempt < 3 && !photoOk; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 1500 * attempt));
+    const up = await supabase.storage.from("shift-photos").upload(path, photoBlob, { contentType: "image/jpeg", upsert: true });
+    if (up.error) {
+      logSyncError("recordArrival:upload", up.error);
+      continue;
+    }
+    const ins = await supabase.from("shift_photo_uploads").insert({ shift_id: shiftStore.get().id, kind: "open", role, storage_path: path, staff_name: me.name });
+    if (ins.error) {
+      logSyncError("recordArrival:photo", ins.error);
+      continue;
+    }
+    photoOk = true;
+  }
+  if (!photoOk) return { ok: false, openedAt };
+  const { error } = await supabase.from("staff_arrivals").upsert({ staff_id: me.id, role, date, opened_at: openedAt }, { onConflict: "staff_id,date", ignoreDuplicates: true });
   if (error) {
     logSyncError("recordArrival", error);
     return { ok: false, openedAt };
   }
-  // Приход фиксируется один раз за день: если уже был — берём первое время.
-  const { data: arr } = await supabase.from("staff_arrivals").select("opened_at").eq("staff_id", me.id).eq("date", businessDateIso()).maybeSingle();
-  if (arr?.opened_at && arr.opened_at !== openedAt) return { ok: true, openedAt: arr.opened_at };
-  const path = `arrivals/${me.id}-${Date.now()}.jpg`;
-  const up = await supabase.storage.from("shift-photos").upload(path, photoBlob, { contentType: "image/jpeg" });
-  if (up.error) {
-    logSyncError("recordArrival:upload", up.error);
-    return { ok: true, openedAt };
-  }
-  const ins = await supabase
-    .from("shift_photo_uploads")
-    .insert({ shift_id: shiftStore.get().id, kind: "open", role, storage_path: path, staff_name: me.name });
-  if (ins.error) logSyncError("recordArrival:photo", ins.error);
   void proposeLateFine(role, new Date(openedAt));
   return { ok: true, openedAt };
 }

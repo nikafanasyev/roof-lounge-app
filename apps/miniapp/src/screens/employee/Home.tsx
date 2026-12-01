@@ -108,7 +108,7 @@ export default function Home() {
       <h2>Быстрые действия</h2>
 {shiftAction ? (
         <Link to="/employee/shift" className="btn" style={{ ...actionStyle, marginBottom: 8 }}>
-          {shiftAction === "close" ? "✅ Закрыть смену" : "✅ Открыть смену"}
+          {shiftAction === "close" ? "✅ Закрыть смену" : zoneRoleToday && simple.openedAt ? "⚠️ Завершить открытие смены" : "✅ Открыть смену"}
         </Link>
       ) : (
         <div className="muted" style={{ fontSize: 13, textAlign: "center", marginBottom: 8 }}>

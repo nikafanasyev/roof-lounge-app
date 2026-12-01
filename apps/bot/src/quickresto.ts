@@ -1991,3 +1991,46 @@ export function scheduleWeeklyTechFines(send: (text: string) => Promise<unknown>
   }
   scheduleNext();
 }
+
+// --- Напоминание: отметился «на месте», но зону не открыл (01.12.2026) ---
+// Каждые 10 минут: приход бара/кальянов сегодня старше 30 минут, а зона этим
+// сотрудником не открыта — одно сообщение в чат за день на человека.
+export function watchArrivalWithoutOpen(send: (text: string) => Promise<unknown>) {
+  const supabase = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+  const notified = new Set<string>();
+  const tick = async () => {
+    try {
+      const now = Date.now();
+      const bizDate = new Date(now + 3 * 3600_000 - 11 * 3600_000).toISOString().slice(0, 10);
+      const { data: arrivals, error } = await supabase
+        .from("staff_arrivals")
+        .select("staff_id, role, opened_at")
+        .eq("date", bizDate)
+        .in("role", ["bar", "hookah"]);
+      if (error) return console.error("Напоминание об открытии: ошибка чтения прихода:", error.message);
+      const { sinceMs } = businessDayRangeMs(new Date(`${bizDate}T12:00:00+03:00`));
+      const { data: shifts } = await supabase
+        .from("shifts")
+        .select("bar_opened_by, hookah_opened_by")
+        .gte("created_at", new Date(sinceMs).toISOString());
+      const openers = new Set<string>();
+      for (const sh of (shifts ?? []) as Record<string, any>[]) {
+        if (sh.bar_opened_by) openers.add(sh.bar_opened_by);
+        if (sh.hookah_opened_by) openers.add(sh.hookah_opened_by);
+      }
+      for (const a of (arrivals ?? []) as { staff_id: string; role: string; opened_at: string }[]) {
+        const key = `${bizDate}|${a.staff_id}`;
+        if (notified.has(key) || openers.has(a.staff_id)) continue;
+        if (now - Date.parse(a.opened_at) < 30 * 60_000) continue;
+        notified.add(key);
+        const name = await fetchStaffName(supabase, a.staff_id);
+        const at = new Date(a.opened_at).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Moscow" });
+        await send(`⚠️ ${name} отметился «на месте» в ${at}, но зону «${a.role === "bar" ? "Бар" : "Кальяны"}» так и не открыл. Нужно отметить чек-лист и нажать «Открыть смену» в приложении.`);
+      }
+    } catch (err) {
+      console.error("Напоминание об открытии: ошибка:", err);
+    }
+  };
+  setInterval(tick, 10 * 60_000);
+  void tick();
+}
