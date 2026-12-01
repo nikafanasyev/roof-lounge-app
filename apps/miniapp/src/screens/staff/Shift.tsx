@@ -275,7 +275,9 @@ function ZoneShift() {
   const scheduledHere = scheduleStore
     .get()
     .some((e) => e.staffId === getStaffProfile().id && e.role === role && e.date.slice(0, 10) === businessDateIso());
-  const canCloseZone = isCurrentUserManager() || (roleShift.openedBy ? roleShift.openedBy === myName : scheduledHere);
+  // Сравниваем по id сотрудника, не по имени (имя могло не подгрузиться — 30.11 Артём не мог закрыть бар).
+  void myName;
+  const canCloseZone = isCurrentUserManager() || (roleShift.openedById ? roleShift.openedById === getStaffProfile().id : scheduledHere);
   const showCloseChecklist = roleOpened && !roleClosed && canCloseZone;
   const techKey = techRoleKeyForWorkRole(role);
   const techTasks = techKey ? getTechTasksWithCarry(techKey, businessDateIso()) : [];
@@ -347,8 +349,15 @@ function ZoneShift() {
 
       {showOpenChecklist && arrivedAt && (
         <>
-          <div className="muted" style={{ fontSize: 13, margin: "12px 0 0" }}>
-            ✓ Вы на месте с {new Date(arrivedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}
+          <div
+            className="card"
+            style={{ marginTop: 12, borderColor: "var(--warn, #d4a017)", background: "rgba(212,160,23,0.08)" }}
+          >
+            <div style={{ fontWeight: 700 }}>⚠️ Смена ещё НЕ открыта</div>
+            <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+              Вы отметились «на месте» в {new Date(arrivedAt).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}. Отметьте все пункты чек-листа ниже и
+              нажмите «Открыть смену» — без этого зону вечером закрыть не получится.
+            </div>
           </div>
           <h2>Шаг 2. Чек-лист открытия — {ROLE_LABELS[role]}</h2>
           <ChecklistGroups items={roleShift.openChecklist} onToggle={(id) => toggleOpenChecklistItem(role, id)} />

@@ -151,6 +151,8 @@ export interface RoleChecklists {
   closeChecklist: ChecklistItem[];
   /** Запись shifts, в которой открыта эта зона (закрытие пишется туда же). */
   rowId?: string;
+  /** id сотрудника, открывшего зону — по нему (а не по имени) решаем, кто может закрыть. */
+  openedById?: string;
   openedBy?: string;
   openedAt?: string;
   closedBy?: string;
