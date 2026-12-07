@@ -261,6 +261,7 @@ export interface FixedAccrual {
   cadence: FixedAccrualCadence;
   label?: string;
   active: boolean;
+  createdAt?: string; // с какого периода начисляется
 }
 
 export type StaffInviteStatus = "pending" | "sent" | "failed";
