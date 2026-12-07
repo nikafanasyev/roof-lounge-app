@@ -31,11 +31,15 @@ const UNASSIGNED = "Не распределено";
  * Сверху — таблица по плательщикам (к выдаче / выдано / остаток + НДФЛ и итого),
  * ниже — у каждого сотрудника выбор плательщика и ручные строки.
  */
-export function PayoutPlanCard({ period, staff }: { period: PayrollPeriod; staff: PlanStaffRow[] }) {
+export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPeriod; staff: PlanStaffRow[] }) {
   useStore(payoutPlansStore);
   useStore(payoutsStore);
   const settings = useStore(venueSettingsStore);
   const plan = payoutPlanFor(period.start);
+  // Выданное из кассы (например, расчёт уволенного) в табель плательщиков не идёт.
+  const staff = staffAll
+    .map((s) => ({ ...s, net: s.net - paidForPeriod(s.staffId, period, true) }))
+    .filter((s) => s.net > 0 || plan.assign[s.staffId]);
   const [adding, setAdding] = useState(false);
   const [exPayer, setExPayer] = useState(settings.payers[0] ?? "");
   const [exLabel, setExLabel] = useState("");
@@ -235,7 +239,7 @@ export function PayoutPlanCard({ period, staff }: { period: PayrollPeriod; staff
         </div>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        «Выдано» — записанные выплаты сотрудникам этого плательщика за период и отмеченные галочкой доп. строки. Список плательщиков — в Настройках.
+        «Выдано» — записанные выплаты сотрудникам этого плательщика за период и отмеченные галочкой доп. строки. Выданное из кассы в табель не входит. Список плательщиков — в Настройках.
       </div>
     </div>
   );
