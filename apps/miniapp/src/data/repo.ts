@@ -935,6 +935,7 @@ async function loadPayouts() {
       amount: Number(r.amount),
       note: r.note ?? undefined,
       kind: r.kind === "advance" ? "advance" : "salary",
+      fromCash: !!r.from_cash,
       deletedAt: r.deleted_at ?? undefined,
       deletedByName: r.deleted_by_name ?? undefined,
       deleteReason: r.delete_reason ?? undefined,
@@ -2887,14 +2888,14 @@ export function deletePayout(id: string, reason: string) {
  * только в кабинете руководителя) вызывает это с суммой "К выплате" этого
  * периода по умолчанию — можно поправить вручную, если выплатили не всё.
  */
-export function addPayout(staffId: string, amount: number, dateIso?: string, note?: string, kind: "salary" | "advance" = "salary") {
+export function addPayout(staffId: string, amount: number, dateIso?: string, note?: string, kind: "salary" | "advance" = "salary", fromCash = false) {
   const date = dateIso || new Date().toISOString().slice(0, 10);
-  const entry: PayoutRecord = { id: uid(), staffId, date, amount, note: note || undefined, kind };
+  const entry: PayoutRecord = { id: uid(), staffId, date, amount, note: note || undefined, kind, ...(fromCash ? { fromCash: true } : {}) };
   payoutsStore.update((list) => [entry, ...list]);
   if (isSupabaseConfigured && supabase) {
     supabase
       .from("payouts")
-      .insert({ id: entry.id, staff_id: staffId, date, amount, note: note || null, kind })
+      .insert({ id: entry.id, staff_id: staffId, date, amount, note: note || null, kind, ...(fromCash ? { from_cash: true } : {}) })
       .then(({ error }) => error && logSyncError("addPayout", error));
   }
 }
@@ -4203,10 +4204,10 @@ export function newPayoutExtraId(): string {
   return uid();
 }
 
-/** Выплаты сотруднику, относящиеся к периоду (как в computePayrollPeriodSummary). */
-export function paidForPeriod(staffId: string, period: PayrollPeriod): number {
+/** Выплаты сотруднику, относящиеся к периоду (как в computePayrollPeriodSummary). fromCash: только «из кассы» / только остальные. */
+export function paidForPeriod(staffId: string, period: PayrollPeriod, fromCash = false): number {
   return listPayoutsForStaff(staffId)
-    .filter((p) => p.date.slice(0, 10) >= period.start && p.date.slice(0, 10) <= period.payoutDate)
+    .filter((p) => p.date.slice(0, 10) >= period.start && p.date.slice(0, 10) <= period.payoutDate && !!p.fromCash === fromCash)
     .reduce((sum, p) => sum + p.amount, 0);
 }
 

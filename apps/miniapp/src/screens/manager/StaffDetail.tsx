@@ -351,6 +351,7 @@ function AdvancesCard({ staffId }: { staffId: string }) {
   const [amount, setAmount] = useState("");
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [note, setNote] = useState("");
+  const [fromCash, setFromCash] = useState(false);
   const advancesThisMonth = payouts
     .filter((p) => p.kind === "advance" && p.date.slice(0, 7) === new Date().toISOString().slice(0, 7))
     .reduce((a, p) => a + p.amount, 0);
@@ -375,14 +376,21 @@ function AdvancesCard({ staffId }: { staffId: string }) {
           <input type="number" inputMode="numeric" placeholder="Сумма аванса, ₽" value={amount} onChange={(e) => setAmount(e.target.value)} style={{ marginBottom: 8 }} />
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} style={{ marginBottom: 8 }} />
           <input type="text" placeholder="Комментарий (необязательно)" value={note} onChange={(e) => setNote(e.target.value)} style={{ marginBottom: 8 }} />
-          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>Аванс уменьшит «к выплате» в зарплате, но не попадёт в расходы.</div>
+          <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14, marginBottom: 8 }}>
+            <input type="checkbox" checked={fromCash} onChange={(e) => setFromCash(e.target.checked)} />
+            Выдано из кассы (например, расчёт при увольнении)
+          </label>
+          <div className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+            Аванс уменьшит «к выплате» в зарплате, но не попадёт в расходы.{fromCash ? " Из кассы — не попадёт и в табель на выдачу у плательщиков." : ""}
+          </div>
           <div className="btn-row">
             <button
               className="btn primary"
               disabled={!(Number(amount) > 0)}
               onClick={() => {
-                addPayout(staffId, Math.round(Number(amount)), date, note.trim() || undefined, "advance");
+                addPayout(staffId, Math.round(Number(amount)), date, note.trim() || undefined, "advance", fromCash);
                 setAmount("");
+                setFromCash(false);
                 setNote("");
                 setOpen(false);
               }}
@@ -407,6 +415,7 @@ function AdvancesCard({ staffId }: { staffId: string }) {
                     <span className={`chip ${p.kind === "advance" && !removed ? "accent" : ""}`} style={{ fontSize: 11, marginLeft: 4 }}>
                       {p.kind === "advance" ? "аванс" : "выплата"}
                     </span>
+                    {p.fromCash && <span className="chip" style={{ fontSize: 11, marginLeft: 4 }}>из кассы</span>}
                     {p.note && <span className="muted" style={{ fontSize: 12 }}> · {p.note}</span>}
                   </span>
                   <span style={{ display: "flex", alignItems: "center", gap: 8 }}>

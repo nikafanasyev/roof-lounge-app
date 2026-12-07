@@ -294,6 +294,7 @@ export interface PayoutRecord {
   amount: number;
   note?: string; // например "за первую половину августа"
   kind?: "salary" | "advance"; // аванс виден в зарплате, но не попадает в расходы
+  fromCash?: boolean; // выдано из кассы заведения, а не плательщиком из табеля (0047)
   deletedAt?: string; // удалён (не учитывается), см. 0042
   deletedByName?: string;
   deleteReason?: string;
