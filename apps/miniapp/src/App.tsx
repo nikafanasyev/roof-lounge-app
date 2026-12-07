@@ -206,6 +206,7 @@ function RoleShell() {
   const canSwitchRole = isManager && !restricted;
   const [role, setRole] = useState<AppRole>(isManager && inTelegram ? "manager" : "employee");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const isDesktop = useIsDesktop();
   const location = useLocation();
   const navigate = useNavigate();
   // Руководитель, назначенный через приложение, становится известен только
@@ -260,14 +261,25 @@ function RoleShell() {
   const showManagerNav = role === "manager" && isManager;
 
   return (
-    <div className="app">
+    <div className={`app${isDesktop ? " app-desktop" : ""}`}>
+      {/* Компьютер (Telegram Desktop / браузер): меню всегда открыто слева, контент шире (фидбек Никиты 07.12.2026). */}
+      {isDesktop && (showEmployeeNav || showManagerNav) && (
+        <aside className="side-nav">
+          <div className="side-nav-title">Roof Lounge · {ROLE_LABEL[role]}</div>
+          {showEmployeeNav && <EmployeeNav onNavigate={() => {}} />}
+          {showManagerNav && <ManagerNav onNavigate={() => {}} />}
+        </aside>
+      )}
+      <div className="app-main">
       <DataSyncBanner />
       <div className="top-bar">
-        <button className="hamburger-btn" onClick={() => setDrawerOpen(true)} aria-label="Меню">
-          <span />
-          <span />
-          <span />
-        </button>
+        {!isDesktop && (
+          <button className="hamburger-btn" onClick={() => setDrawerOpen(true)} aria-label="Меню">
+            <span />
+            <span />
+            <span />
+          </button>
+        )}
 
         {canSwitchRole && (
           <div className="role-switch">
@@ -283,7 +295,7 @@ function RoleShell() {
         )}
       </div>
 
-      {drawerOpen && (
+      {drawerOpen && !isDesktop && (
         <div className="drawer-backdrop" onClick={() => setDrawerOpen(false)}>
           <div className="drawer-panel" onClick={(e) => e.stopPropagation()}>
             <div className="drawer-header">
@@ -346,8 +358,22 @@ function RoleShell() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
       )}
+      </div>
     </div>
   );
+}
+
+/** Широкий экран (компьютер): от 900px — постоянное меню слева и широкий контент. */
+function useIsDesktop(): boolean {
+  const query = "(min-width: 900px)";
+  const [desktop, setDesktop] = useState(() => typeof window !== "undefined" && window.matchMedia(query).matches);
+  useEffect(() => {
+    const mq = window.matchMedia(query);
+    const on = () => setDesktop(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  return desktop;
 }
 
 export default function App() {
