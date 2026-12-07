@@ -131,7 +131,7 @@ export default function GuestHome({
       {qrKey ? (
         <div className="card" style={{ textAlign: "center", padding: 20 }}>
           <div style={{ display: "flex", justifyContent: "center" }}>
-            <QRCodeSVG value={qrKey} size={160} />
+            <QRCodeSVG value={qrKey} size={220} level="M" marginSize={4} bgColor="#ffffff" fgColor="#000000" style={{ borderRadius: 12 }} />
           </div>
           <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
             Код лояльности: {guest.loyaltyCode ?? "—"} · покажите на кассе
