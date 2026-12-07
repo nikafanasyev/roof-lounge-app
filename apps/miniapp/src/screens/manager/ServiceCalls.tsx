@@ -8,6 +8,7 @@ const TYPE_LABELS: Record<ServiceCallType, string> = {
   bill: "Попросить счёт",
   help: "Нужна помощь",
   master: "Позвать мастера",
+  discount: "Гость с картой — привязать до оплаты",
 };
 
 function minutesAgo(iso: string) {

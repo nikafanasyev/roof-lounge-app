@@ -113,7 +113,7 @@ export interface StaffMember {
   role: Role;
 }
 
-export type ServiceCallType = "waiter" | "bill" | "help" | "master";
+export type ServiceCallType = "waiter" | "bill" | "help" | "master" | "discount";
 export type ServiceCallStatus = "open" | "resolved";
 
 export interface ServiceCall {

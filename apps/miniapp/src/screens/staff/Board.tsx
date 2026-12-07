@@ -2,10 +2,10 @@ import { useEffect, useState } from "react";
 import { useStore } from "@/data/useStore";
 import { serviceCallsStore, venueSettingsStore } from "@/data/repo";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
-import { tableLabel } from "@/lib/tables";
+import { tableLabel, VENUE_TABLES } from "@/lib/tables";
 
 // Столы зала: 5-1 хранится как 51 (см. lib/tables.ts).
-const BOARD_TABLES = [1, 2, 3, 4, 5, 51, 6, 7, 8, 9, 10];
+const BOARD_TABLES = VENUE_TABLES;
 // Уголь меняют по кругу каждые COAL_CYCLE_MIN минут работы кальяна. Кнопки нет:
 // за COAL_SOON_MIN минут до замены карточка желтеет, после — красная ещё COAL_LATE_MIN минут.
 function coalState(hookahMs: number): { untilMs: number; soon: boolean; now: boolean } {
