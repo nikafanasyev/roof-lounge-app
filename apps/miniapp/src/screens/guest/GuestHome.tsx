@@ -8,7 +8,7 @@ import {
   startGuestVisit,
   touchGuestVisit,
 } from "@/data/repo";
-import { tableLabel } from "@/lib/tables";
+import { tableLabel, VENUE_TABLES } from "@/lib/tables";
 import type { Guest, ServiceCallType } from "@/types";
 
 // Переадресация на внешний сервис чаевых (НетМонет) — см. обсуждение с
@@ -30,11 +30,16 @@ function formatLastVisit(iso?: string): string {
 /** Главный экран гостя после авторизации — ФИО, QR лояльности, бонусы, последний визит, вызовы и чаевые. */
 export default function GuestHome({
   guest,
-  tableNumber,
+  tableNumber: tableNumberProp,
 }: {
   guest: Guest;
   tableNumber: number | null;
 }) {
+  // Стол из QR на столе; если гость пришёл по общей ссылке (без стола) —
+  // выбирает стол сам (фидбек Никиты 07.12.2026: на столах пока только QR Яндекс Пэй).
+  const [tableNumber, setTableNumber] = useState<number | null>(tableNumberProp ?? guest.activeTableNumber ?? null);
+  const [pickTable, setPickTable] = useState(false);
+  const [discountSent, setDiscountSent] = useState(false);
   const [sent, setSent] = useState<ServiceCallType | null>(null);
   // Ключ карты в Quick Resto: пока его нет, карты на кассе у гостя нет —
   // показываем кнопку "Создать карту" вместо QR (QR с внутренним кодом на кассе не читается).
@@ -95,6 +100,21 @@ export default function GuestHome({
     setTimeout(() => setSent(null), 2500);
   }
 
+  function chooseTable(n: number) {
+    setTableNumber(n);
+    setPickTable(false);
+  }
+
+  /** «Применить мою скидку»: официант получает «Стол N — гость с картой, привяжите до оплаты». */
+  function applyDiscount() {
+    if (tableNumber === null) {
+      setPickTable(true);
+      return;
+    }
+    createServiceCall(tableNumber, "discount", guest.id);
+    setDiscountSent(true);
+  }
+
   function leaveTip() {
     if (!TIP_URL || tableNumber === null) return;
     const url = `${TIP_URL}${TIP_URL.includes("?") ? "&" : "?"}table=${tableNumber}`;
@@ -116,6 +136,16 @@ export default function GuestHome({
           <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
             Код лояльности: {guest.loyaltyCode ?? "—"} · покажите на кассе
           </div>
+          {discountSent ? (
+            <div style={{ marginTop: 12, fontSize: 14 }}>
+              ✅ Официант уже в курсе — привяжет карту к счёту стола №{tableNumber !== null ? tableLabel(tableNumber) : "—"}.
+              <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Оплачивайте по QR на столе после того, как он подойдёт — скидка уже будет в счёте.</div>
+            </div>
+          ) : (
+            <button className="btn primary" style={{ width: "100%", marginTop: 12 }} onClick={applyDiscount}>
+              💳 Применить мою скидку
+            </button>
+          )}
         </div>
       ) : (
         <div className="card" style={{ textAlign: "center", padding: 20 }}>
@@ -153,12 +183,27 @@ export default function GuestHome({
         </div>
       )}
 
-      {tableNumber === null && (
-        <div className="card" style={{ marginBottom: 12, textAlign: "center" }}>
-          <div style={{ fontWeight: 600, marginBottom: 4 }}>Отсканируйте QR-код на столе</div>
-          <div className="muted" style={{ fontSize: 13 }}>
-            Так мы поймём, где вы сидите, и вы сможете позвать мастера, официанта или попросить счёт.
+      {(tableNumber === null || pickTable) && (
+        <div className="card" style={{ marginBottom: 12, textAlign: "center", borderColor: pickTable ? "var(--accent)" : undefined }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>За каким вы столом?</div>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+            Номер есть на табличке на столе. Так мы поймём, куда подойти.
           </div>
+          <div className="chip-row" style={{ flexWrap: "wrap", justifyContent: "center" }}>
+            {VENUE_TABLES.map((n) => (
+              <button key={n} className={`chip ${tableNumber === n ? "accent" : ""}`} style={{ cursor: "pointer", minWidth: 44 }} onClick={() => chooseTable(n)}>
+                {tableLabel(n)}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {tableNumber !== null && !pickTable && !tableNumberProp && (
+        <div className="muted" style={{ fontSize: 13, textAlign: "center", marginBottom: 8 }}>
+          Стол №{tableLabel(tableNumber)} ·{" "}
+          <button onClick={() => setPickTable(true)} style={{ background: "none", border: "none", color: "var(--accent)", font: "inherit", cursor: "pointer", padding: 0 }}>
+            сменить
+          </button>
         </div>
       )}
 

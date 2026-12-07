@@ -4,6 +4,9 @@ export function tableLabel(n: number): string {
   return n >= 11 ? `${Math.floor(n / 10)}-${n % 10}` : String(n);
 }
 
+/** Столы зала по порядку: 5-1 хранится как 51. */
+export const VENUE_TABLES = [1, 2, 3, 4, 5, 51, 6, 7, 8, 9, 10];
+
 /** "7" -> 7, "5-1" -> 51; всё остальное — null. */
 export function parseTable(text: string): number | null {
   const m = text.trim().match(/^(\d{1,2})(?:\s*[-–]\s*(\d))?$/);

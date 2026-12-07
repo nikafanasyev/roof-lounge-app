@@ -2,8 +2,10 @@ import { createClient } from "@supabase/supabase-js";
 import { env } from "./env";
 
 interface ServiceCallEvent {
-  type: "waiter" | "bill" | "help";
+  type: "waiter" | "bill" | "help" | "master" | "discount";
   table_number: number;
+  /** Для «discount»: имя и телефон гостя — чтобы официант нашёл его в кассе. */
+  guest?: { name: string | null; phone: string | null } | null;
 }
 
 interface ShiftPhotoEvent {
@@ -94,9 +96,15 @@ export function watchServiceCalls(onCall: (event: ServiceCallEvent) => void | Pr
       "postgres_changes",
       { event: "INSERT", schema: "public", table: "service_calls" },
       async (payload) => {
-        const row = payload.new as { type: ServiceCallEvent["type"]; table_id: string };
+        const row = payload.new as { type: ServiceCallEvent["type"]; table_id: string; guest_id?: string | null };
+        if (!tableNumberById.has(row.table_id)) await refreshTablesCache();
         const tableNumber = tableNumberById.get(row.table_id) ?? 0;
-        await onCall({ type: row.type, table_number: tableNumber });
+        let guest: ServiceCallEvent["guest"] = null;
+        if (row.guest_id) {
+          const { data } = await supabase.from("guests").select("display_name, phone").eq("id", row.guest_id).maybeSingle();
+          if (data) guest = { name: (data.display_name as string | null) ?? null, phone: (data.phone as string | null) ?? null };
+        }
+        await onCall({ type: row.type, table_number: tableNumber, guest });
       },
     ),
   );

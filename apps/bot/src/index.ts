@@ -559,11 +559,22 @@ async function main() {
         waiter: "🙋 Позвать сотрудника",
         bill: "🧾 Попросить счёт",
         help: "🆘 Нужна помощь",
+        master: "🧑‍🔧 Позвать мастера",
       };
-      await bot.api.sendMessage(
-        env.STAFF_CHAT_ID,
-        `${labels[call.type] ?? call.type}\nСтол №${call.table_number >= 11 ? `${Math.floor(call.table_number / 10)}-${call.table_number % 10}` : call.table_number}`,
-      );
+      const table = call.table_number >= 11 ? `${Math.floor(call.table_number / 10)}-${call.table_number % 10}` : String(call.table_number);
+      if (call.type === "discount") {
+        // «Применить мою скидку» из приложения гостя: привязать карту к счёту ДО оплаты
+        // по QR Яндекс Пэй — иначе скидка не попадёт в сумму (фидбек Никиты 07.12.2026).
+        const p = call.guest?.phone?.replace(/\D/g, "") ?? "";
+        const phone = p.length >= 10 ? `+7 ${p.slice(-10, -7)} ${p.slice(-7, -4)}-${p.slice(-4, -2)}-${p.slice(-2)}` : "";
+        const who = [call.guest?.name, phone].filter(Boolean).join(", ");
+        await bot.api.sendMessage(
+          env.STAFF_CHAT_ID,
+          `💳 Стол №${table} — гость с картой лояльности${who ? `\n${who}` : ""}\nПривяжите карту к счёту в Quick Resto ДО оплаты (по телефону или QR из приложения).`,
+        );
+        return;
+      }
+      await bot.api.sendMessage(env.STAFF_CHAT_ID, `${labels[call.type] ?? call.type}\nСтол №${table}`);
     });
     console.log("Слушаю service_calls через Supabase Realtime — уведомления персоналу включены.");
   } else {
