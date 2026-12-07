@@ -10,6 +10,7 @@ import {
 } from "@/data/repo";
 import { ROLE_LABELS, WORK_ROLES, ROLE_COLORS, POSITION_SUGGESTIONS } from "@/lib/roles";
 import type { WorkRole } from "@/types";
+import { PayoutPlanCard } from "@/components/PayoutPlanCard";
 
 
 function money(n: number): string {
@@ -60,6 +61,10 @@ export default function SalaryPeriodDetail() {
           <span style={{ fontWeight: 700, color: "var(--accent)" }}>{money(overview.grossTotal)}</span>
         </div>
       </div>
+
+      {staffWithData.length > 0 && (
+        <PayoutPlanCard period={overview.period} staff={staffWithData.map((s) => ({ staffId: s.staffId, name: s.name, net: s.netTotal }))} />
+      )}
 
       {staffWithData.length === 0 && <div className="list-empty">За этот период начислений нет</div>}
 

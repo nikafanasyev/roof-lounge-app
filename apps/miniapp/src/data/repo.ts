@@ -147,6 +147,8 @@ export interface VenueSettings {
   coalCycleMin: number;
   coalSoonMin: number;
   coalLateMin: number;
+  /** Кто раздаёт зарплату наличными (табель на выдачу): Андрей, Маша, … */
+  payers: string[];
 }
 const tpl = (a: string, b: string, c: string, d: string): ShiftTemplate => ({ weekdayStart: a, weekdayEnd: b, weekendStart: c, weekendEnd: d });
 export const DEFAULT_VENUE_SETTINGS: VenueSettings = {
@@ -162,6 +164,7 @@ export const DEFAULT_VENUE_SETTINGS: VenueSettings = {
   coalCycleMin: 20,
   coalSoonMin: 3,
   coalLateMin: 3,
+  payers: ["Андрей", "Маша", "Рыжая", "Артём"],
 };
 export const venueSettingsStore = new Store<VenueSettings>(DEFAULT_VENUE_SETTINGS);
 
@@ -174,6 +177,7 @@ async function loadVenueSettings() {
     ...d,
     hours: Array.isArray(d.hours) && d.hours.length === 7 ? d.hours : DEFAULT_VENUE_SETTINGS.hours,
     shifts: { ...DEFAULT_VENUE_SETTINGS.shifts, ...(d.shifts ?? {}) },
+    payers: Array.isArray(d.payers) ? d.payers : DEFAULT_VENUE_SETTINGS.payers,
   });
 }
 
@@ -4146,4 +4150,67 @@ export function getTechTasksWithCarry(roleKey: string, todayIso: string): DatedT
     }
   }
   return [...carried, ...today];
+}
+
+
+// --- Табель на выдачу: кто кому платит в периоде (фидбек Никиты 07.12.2026) ---
+// Каждому сотруднику периода назначается плательщик (список — в Настройках).
+// «К выдаче» у плательщика = на руки его сотрудников + ручные строки
+// (остаток, замены, «Аскар −17 400»). «Выдано» = записанные выплаты его
+// сотрудникам за период + отмеченные ручные строки. Хранится в payout_plans (0046).
+
+export interface PayoutPlanExtra {
+  id: string;
+  payer: string;
+  label: string;
+  amount: number; // может быть отрицательной
+  paid?: boolean;
+}
+export interface PayoutPlan {
+  assign: Record<string, string>; // staffId -> плательщик
+  extras: PayoutPlanExtra[];
+}
+export const payoutPlansStore = new Store<Record<string, PayoutPlan>>({});
+const emptyPlan = (): PayoutPlan => ({ assign: {}, extras: [] });
+
+export function payoutPlanFor(periodStart: string): PayoutPlan {
+  return payoutPlansStore.get()[periodStart] ?? emptyPlan();
+}
+
+export async function loadPayoutPlans() {
+  if (!isSupabaseConfigured || !supabase) return;
+  const { data, error } = await supabase.from("payout_plans").select("period_start, data");
+  if (error) return logSyncError("loadPayoutPlans", error);
+  const next: Record<string, PayoutPlan> = {};
+  for (const r of data ?? []) {
+    const d = (r.data ?? {}) as Partial<PayoutPlan>;
+    next[String(r.period_start).slice(0, 10)] = { assign: d.assign ?? {}, extras: Array.isArray(d.extras) ? d.extras : [] };
+  }
+  payoutPlansStore.set(next);
+}
+
+export async function savePayoutPlan(periodStart: string, plan: PayoutPlan): Promise<boolean> {
+  payoutPlansStore.update((all) => ({ ...all, [periodStart]: plan }));
+  if (!isSupabaseConfigured || !supabase) return true;
+  const { error } = await supabase
+    .from("payout_plans")
+    .upsert({ period_start: periodStart, data: plan, updated_at: new Date().toISOString() });
+  if (error) logSyncError("savePayoutPlan", error);
+  return !error;
+}
+
+export function newPayoutExtraId(): string {
+  return uid();
+}
+
+/** Выплаты сотруднику, относящиеся к периоду (как в computePayrollPeriodSummary). */
+export function paidForPeriod(staffId: string, period: PayrollPeriod): number {
+  return listPayoutsForStaff(staffId)
+    .filter((p) => p.date.slice(0, 10) >= period.start && p.date.slice(0, 10) <= period.payoutDate)
+    .reduce((sum, p) => sum + p.amount, 0);
+}
+
+/** Предыдущий период (для «как в прошлый раз»). */
+export function previousPayrollPeriodStart(periodStart: string): string {
+  return previousPayrollPeriod(getPayrollPeriodForDate(periodStart)).start;
 }
