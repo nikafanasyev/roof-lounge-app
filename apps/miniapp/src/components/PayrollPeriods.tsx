@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { addPayout } from "@/data/repo";
+import { settleStaffPeriod } from "@/data/repo";
 import type { PayrollPeriodSummary } from "@/data/repo";
 
 function money(n: number): string {
@@ -20,24 +20,23 @@ function formatPayoutDate(iso: string): string {
  * значение — не отправляем её автоматически.
  */
 function PayoutSheet({
-  periodLabel,
-  due,
+  s,
   staffId,
   onClose,
 }: {
-  periodLabel: string;
-  due: number;
+  s: PayrollPeriodSummary;
   staffId: string;
   onClose: () => void;
 }) {
-  const roundedDue = Math.round(due / 100) * 100;
-  const [amount, setAmount] = useState(String(roundedDue));
+  const periodLabel = s.period.label;
+  // Уже округлено до 100 ₽ вниз (с переносом), см. staffSettlement.
+  const [amount, setAmount] = useState(String(Math.max(0, s.due)));
   const [note, setNote] = useState("");
 
   function submit() {
     const value = Number(amount);
     if (!value) return;
-    addPayout(staffId, value, new Date().toISOString().slice(0, 10), note.trim() || periodLabel);
+    settleStaffPeriod(staffId, s.period, s.earned, value, note.trim() || periodLabel);
     onClose();
   }
 
@@ -59,6 +58,11 @@ function PayoutSheet({
           onChange={(e) => setAmount(e.target.value)}
           style={{ marginBottom: 10 }}
         />
+        {s.settlement.carryPending > 0 && (
+          <div className="muted" style={{ fontSize: 12, marginBottom: 10 }}>
+            {money(s.settlement.carryPending)} перенесутся на следующую выплату.
+          </div>
+        )}
         <div className="eyebrow">Комментарий (необязательно)</div>
         <input type="text" value={note} onChange={(e) => setNote(e.target.value)} style={{ marginBottom: 14 }} />
         <div className="btn-row">
@@ -91,6 +95,7 @@ function PeriodCard({ s, staffId }: { s: PayrollPeriodSummary; staffId?: string 
       <div className="range">{s.period.label}</div>
       <div className="amount">{money(due)}</div>
       <div className="payout-date">К выплате {formatPayoutDate(s.period.payoutDate)}</div>
+      {s.settlement.carryIn > 0 && <div className="payout-date">вкл. перенос {money(s.settlement.carryIn)}</div>}
 
       {staffId && due > 0 && (
         <button
@@ -103,7 +108,7 @@ function PeriodCard({ s, staffId }: { s: PayrollPeriodSummary; staffId?: string 
       )}
 
       {paying && staffId && (
-        <PayoutSheet periodLabel={s.period.label} due={due} staffId={staffId} onClose={() => setPaying(false)} />
+        <PayoutSheet s={s} staffId={staffId} onClose={() => setPaying(false)} />
       )}
     </div>
   );
