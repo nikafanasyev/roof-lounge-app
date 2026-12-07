@@ -154,7 +154,7 @@ export default function GuestProfile() {
           <div className="eyebrow">Карта лояльности</div>
           <div className="card" style={{ textAlign: "center", padding: 20, marginBottom: 16 }}>
             <div style={{ display: "flex", justifyContent: "center" }}>
-              <QRCodeSVG value={cardGuest?.quickrestoQrKey ?? cardGuest?.loyaltyCode ?? guest.id} size={140} />
+              <QRCodeSVG value={cardGuest?.quickrestoQrKey ?? cardGuest?.loyaltyCode ?? guest.id} size={200} level="M" marginSize={4} bgColor="#ffffff" fgColor="#000000" style={{ borderRadius: 12 }} />
             </div>
             <div className="muted" style={{ marginTop: 10, fontSize: 13 }}>
               {cardGuest?.quickrestoQrKey ? (
