@@ -823,6 +823,7 @@ async function loadFixedAccruals() {
       cadence: r.cadence as FixedAccrualCadence,
       label: r.label ?? undefined,
       active: Boolean(r.active),
+      createdAt: r.created_at ?? undefined,
     })),
   );
 }
@@ -3290,7 +3291,7 @@ export function computeSalaryOverviewForPeriod(periodStartIso: string): SalaryPe
     const adjustments = listAdjustmentsForStaff(s.id).filter((a) => inRange(a.date));
     const fines = adjustments.filter((a) => a.type === "fine").reduce((sum, a) => sum + a.amount, 0);
     const bonuses = adjustments.filter((a) => a.type === "bonus").reduce((sum, a) => sum + a.amount, 0);
-    const fixedAccruals = isCurrentPeriod ? listFixedAccrualsForStaff(s.id) : [];
+    const fixedAccruals = fixedAccrualsForPeriod(s.id, period);
     const fixedAccrualsTotal = fixedAccruals.reduce((sum, f) => sum + f.amount, 0);
     const netTotal = shiftsTotal + fixedAccrualsTotal + bonuses - fines;
     return { staffId: s.id, name: s.name, photoUrl: s.photoUrl, shifts, shiftsTotal, adjustments, fines, bonuses, fixedAccruals, fixedAccrualsTotal, netTotal };
@@ -3420,7 +3421,9 @@ export function computePayrollPeriodSummary(staffId: string, period: PayrollPeri
   const fromShifts = shifts.reduce((sum, s) => sum + s.salary, 0);
   const fines = adjustments.filter((a) => a.type === "fine").reduce((sum, a) => sum + a.amount, 0);
   const bonuses = adjustments.filter((a) => a.type === "bonus").reduce((sum, a) => sum + a.amount, 0);
-  const earned = fromShifts + bonuses - fines;
+  // Фикс. начисления (доплата за старшинство и т.п.) входят в выплату периода (фидбек Никиты 07.12.2026).
+  const fixed = fixedAccrualsForPeriod(staffId, period).reduce((sum, f) => sum + f.amount, 0);
+  const earned = fromShifts + bonuses - fines + fixed;
   const settlement = staffSettlement(staffId, period, earned);
   return { period, earned, paid: settlement.paid + settlement.cash, due: settlement.remaining, settlement };
 }
@@ -4271,4 +4274,16 @@ export function settleStaffPeriod(staffId: string, period: PayrollPeriod, net: n
 /** Предыдущий период (для «как в прошлый раз»). */
 export function previousPayrollPeriodStart(periodStart: string): string {
   return previousPayrollPeriod(getPayrollPeriodForDate(periodStart)).start;
+}
+
+
+/**
+ * Фикс. начисления сотрудника за зарплатный период (в сумме на период):
+ * раз в 2 недели — вся сумма, раз в неделю — ×2, раз в месяц — половина.
+ * Начисляются с периода, в котором их завели (created_at).
+ */
+export function fixedAccrualsForPeriod(staffId: string, period: PayrollPeriod): FixedAccrual[] {
+  return listFixedAccrualsForStaff(staffId)
+    .filter((f) => !f.createdAt || f.createdAt.slice(0, 10) <= period.end)
+    .map((f) => ({ ...f, amount: f.cadence === "weekly" ? f.amount * 2 : f.cadence === "monthly" ? Math.round(f.amount / 2) : f.amount }));
 }
