@@ -1466,3 +1466,24 @@ input[type="date"]::-webkit-date-and-time-value {
     border: 1px solid var(--border);
   }
 }
+
+/* График → Месяц: имя подгоняется под ширину ячейки (cqw), чтобы «Никита»
+   влезало и при крупном системном шрифте (фидбек Никиты 07.12.2026, телефон Андрея). */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.month-cell {
+  container-type: inline-size;
+}
+.month-name {
+  font-size: 8.5px;
+  font-size: min(10.5px, 23cqw);
+  line-height: 1.35;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: nowrap;
+}
