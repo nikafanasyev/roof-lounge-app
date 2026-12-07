@@ -16,6 +16,7 @@ import {
   techMarkFor,
   techMarksStore,
   techRepeatLabel,
+  techTaskOccursOn,
   techTasksByDateEnabled,
   techTasksStore,
 } from "@/data/repo";
@@ -113,6 +114,9 @@ export default function TechTasks() {
   const [modal, setModal] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  // Нажатие на задачу в неделе — карточка задачи с удалением (фидбек Никиты 07.12.2026: «удалить где?»).
+  const [selected, setSelected] = useState<{ roleKey: string; roleLabel: string; title: string; date: string } | null>(null);
+  const selectedTask = selected ? tasks.find((t) => t.roleKey === selected.roleKey && t.title === selected.title && techTaskOccursOn(t, selected.date)) : undefined;
   const weekEnd = addDays(weekStart, 6);
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekStart, i));
   const byDate = techTasksByDateEnabled();
@@ -204,7 +208,7 @@ export default function TechTasks() {
               const status = mk?.approvedAt ? "approved" : mk?.doneAt ? "done" : "none";
               return (
                 <div key={i} className="card-row" style={{ borderTop: "1px solid var(--border)", padding: "8px 0", gap: 8, alignItems: "flex-start" }}>
-                  <div style={{ flex: 1 }}>
+                  <div style={{ flex: 1, cursor: "pointer" }} onClick={() => setSelected({ roleKey: role.key, roleLabel: role.label, title: t.task, date: d })}>
                     <div style={{ fontSize: 14 }}>{t.task}</div>
                     <div className="muted" style={{ fontSize: 12 }}>
                       {role.label} · {t.note}
@@ -274,6 +278,35 @@ export default function TechTasks() {
       )}
 
       {modal && <NewTaskModal onClose={() => setModal(false)} />}
+
+      {selected && (
+        <Sheet onClose={() => setSelected(null)}>
+          <h2 style={{ marginTop: 0, textTransform: "none", color: "var(--ink)", fontSize: 18 }}>{selected.title}</h2>
+          <div className="muted" style={{ fontSize: 14, marginBottom: 14 }}>
+            {selected.roleLabel}
+            {selectedTask ? ` · ${techRepeatLabel(selectedTask.everyDays)} · с ${dayLabel(selectedTask.startDate)}` : ""}
+          </div>
+          {selectedTask ? (
+            <button
+              className="btn"
+              style={{ color: "var(--danger, #e5484d)", marginBottom: 8 }}
+              onClick={() => {
+                removeTechTask(selectedTask.id);
+                setSelected(null);
+              }}
+            >
+              🗑 Удалить задачу{selectedTask.everyDays > 0 ? " (все повторы)" : ""}
+            </button>
+          ) : (
+            <div className="muted" style={{ fontSize: 13, marginBottom: 12 }}>
+              Задачи сейчас идут по старой 4-недельной таблице — удалять можно после переноса в новый формат (кнопка вверху экрана).
+            </div>
+          )}
+          <button className="btn secondary" onClick={() => setSelected(null)}>
+            Закрыть
+          </button>
+        </Sheet>
+      )}
     </div>
   );
 }
