@@ -13,6 +13,8 @@ import {
   listAllExpenses,
   listAllIncomes,
   listKnownSuppliers,
+  listStaffDirectory,
+  staffDirectoryStore,
 } from "@/data/repo";
 
 function money(n: number): string {
@@ -97,9 +99,42 @@ const INCOME_CATEGORY_SUGGESTIONS = ["Нал", "Безнал", "Яндекс", "
  * проводились тут" и 12.11.2026 "доходы нужно туда же где расходы" +
  * "надо будет все отсортировать по Бар, Кухня, Кальян".
  */
+function isoDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+type PeriodKey = "all" | "week" | "month" | "prev" | "custom";
+
+/** Границы периода фильтра [from, to] включительно, ISO-даты. */
+function periodRange(p: PeriodKey, from: string, to: string): [string, string] | null {
+  const now = new Date();
+  if (p === "week") {
+    const d = new Date(now);
+    d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return [isoDay(d), isoDay(now)];
+  }
+  if (p === "month") return [isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), isoDay(now)];
+  if (p === "prev") return [isoDay(new Date(now.getFullYear(), now.getMonth() - 1, 1)), isoDay(new Date(now.getFullYear(), now.getMonth(), 0))];
+  if (p === "custom") return [from || "0000-00-00", to || "9999-99-99"];
+  return null;
+}
+
+function dayHeader(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const s = new Date(y, m - 1, d, 12).toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long", year: y === new Date().getFullYear() ? undefined : "numeric" });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
 export default function Expenses() {
   useStore(expensesStore);
   useStore(incomesStore);
+  useStore(staffDirectoryStore);
+  // Фильтры списка (фидбек Никиты 07.12.2026): период, сотрудник, сортировка; записи сгруппированы по датам.
+  const [period, setPeriod] = useState<PeriodKey>("all");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [staffFilter, setStaffFilter] = useState("");
+  const [sort, setSort] = useState<"new" | "old" | "big" | "small">("new");
 
   const [mode, setMode] = useState<"expense" | "income">("expense");
 
@@ -177,7 +212,8 @@ export default function Expenses() {
   const [search, setSearch] = useState("");
   const rawEntries = mode === "expense" ? expenseEntries : incomeEntries;
   const needle = search.trim().toLowerCase();
-  const entries = needle
+  const range = periodRange(period, fromDate, toDate);
+  const searched = needle
     ? rawEntries.filter((e) => {
         const x = e as { category?: string; supplier?: string; department?: string; note?: string; createdByName?: string; date: string; amount: number };
         const [y, m, d] = x.date.slice(0, 10).split("-");
@@ -188,6 +224,20 @@ export default function Expenses() {
         return needle.split(/\s+/).every((w) => hay.includes(w));
       })
     : rawEntries;
+  const staffNames = listStaffDirectory().map((s) => s.name).filter(Boolean).sort((a, b) => a.localeCompare(b, "ru"));
+  const entries = searched
+    .filter((e) => !range || (e.date.slice(0, 10) >= range[0] && e.date.slice(0, 10) <= range[1]))
+    .filter((e) => {
+      if (!staffFilter) return true;
+      const x = e as { note?: string; createdByName?: string };
+      const first = staffFilter.split(" ")[0].toLowerCase();
+      return (x.note ?? "").toLowerCase().includes(staffFilter.toLowerCase()) || x.createdByName === staffFilter || (x.note ?? "").toLowerCase().includes(`зп: ${first}`);
+    })
+    .sort((a, b) =>
+      sort === "new" ? b.date.localeCompare(a.date) : sort === "old" ? a.date.localeCompare(b.date) : sort === "big" ? b.amount - a.amount : a.amount - b.amount,
+    );
+  const filteredTotal = entries.filter((e) => !e.deletedAt).reduce((s, e) => s + e.amount, 0);
+  const byDate = sort === "new" || sort === "old";
 
   return (
     <div className="screen">
@@ -383,15 +433,64 @@ export default function Expenses() {
         onChange={(e) => setSearch(e.target.value)}
         style={{ marginBottom: 12 }}
       />
-      {entries.length === 0 && (
-        <div className="list-empty">{needle ? "Ничего не найдено" : mode === "expense" ? "Расходов пока нет" : "Доходов пока нет"}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", marginBottom: 8 }}>
+        <select value={period} onChange={(e) => setPeriod(e.target.value as PeriodKey)} style={{ width: "auto" }} aria-label="Период">
+          <option value="all">Всё время</option>
+          <option value="week">Эта неделя</option>
+          <option value="month">Этот месяц</option>
+          <option value="prev">Прошлый месяц</option>
+          <option value="custom">Свои даты…</option>
+        </select>
+        <select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} style={{ width: "auto", maxWidth: 180 }} aria-label="Сотрудник">
+          <option value="">Все сотрудники</option>
+          {staffNames.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+        <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} style={{ width: "auto" }} aria-label="Сортировка">
+          <option value="new">Сначала новые</option>
+          <option value="old">Сначала старые</option>
+          <option value="big">Сумма ↓</option>
+          <option value="small">Сумма ↑</option>
+        </select>
+      </div>
+      {period === "custom" && (
+        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", alignItems: "center", marginBottom: 8 }}>
+          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} style={{ width: "auto" }} />
+          <span className="muted">–</span>
+          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} style={{ width: "auto" }} />
+        </div>
       )}
-      {entries.map((e) => {
+      {(range || staffFilter) && entries.length > 0 && (
+        <div className="muted" style={{ fontSize: 13, textAlign: "right", marginBottom: 8 }}>
+          {entries.filter((e) => !e.deletedAt).length} записей · {mode === "expense" ? "−" : "+"}
+          {money(filteredTotal)}
+        </div>
+      )}
+      {entries.length === 0 && (
+        <div className="list-empty">{needle || range || staffFilter ? "Ничего не найдено" : mode === "expense" ? "Расходов пока нет" : "Доходов пока нет"}</div>
+      )}
+      {entries.map((e, idx) => {
+        const day = e.date.slice(0, 10);
+        const newDay = byDate && (idx === 0 || entries[idx - 1].date.slice(0, 10) !== day);
+        const dayTotal = newDay ? entries.filter((x) => x.date.slice(0, 10) === day && !x.deletedAt).reduce((s, x) => s + x.amount, 0) : 0;
         const isDeleted = Boolean(e.deletedAt);
         const isExpense = mode === "expense";
         const supplierOrDept = isExpense ? [(e as { supplier?: string }).supplier, (e as { department?: string }).department].filter(Boolean).join(" · ") : "";
         return (
-          <div key={e.id} className="card" style={{ opacity: isDeleted ? 0.55 : 1 }}>
+          <div key={e.id}>
+          {newDay && (
+            <div className="card-row" style={{ margin: idx === 0 ? "4px 4px 6px" : "16px 4px 6px" }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>{dayHeader(day)}</span>
+              <span className="muted" style={{ fontSize: 13 }}>
+                {mode === "expense" ? "−" : "+"}
+                {money(dayTotal)}
+              </span>
+            </div>
+          )}
+          <div className="card" style={{ opacity: isDeleted ? 0.55 : 1 }}>
             <div className="card-row">
               <div>
                 <div style={{ fontWeight: 700, textDecoration: isDeleted ? "line-through" : "none" }}>
@@ -454,6 +553,7 @@ export default function Expenses() {
                 </div>
               </div>
             )}
+          </div>
           </div>
         );
       })}
