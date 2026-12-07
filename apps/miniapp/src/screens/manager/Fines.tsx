@@ -101,7 +101,10 @@ export default function Fines() {
               <div style={{ fontWeight: 700 }}>
                 {listStaffDirectory().find((s) => s.id === p.staffId)?.name ?? "Сотрудник"} · {p.amount > 0 ? money(p.amount) : "предупреждение"}
               </div>
-              <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+              <div style={{ fontSize: 13, marginTop: 4 }}>
+                📅 {new Date(`${String(p.date).slice(0, 10)}T12:00:00`).toLocaleDateString("ru-RU", { weekday: "short", day: "2-digit", month: "long" })}
+              </div>
+              <div className="muted" style={{ fontSize: 13, marginTop: 2 }}>
                 {p.reason}
               </div>
               <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
