@@ -436,6 +436,7 @@ function ScheduleWeek() {
               return (
                 <button
                   key={i}
+                  className="month-cell"
                   onClick={() => {
                     setAnchor(d);
                     setView("day", true);
@@ -444,7 +445,7 @@ function ScheduleWeek() {
                     background: "var(--surface)",
                     border: `1px solid ${key === todayKey ? "var(--accent)" : "var(--border)"}`,
                     borderRadius: 8,
-                    padding: "4px 2px",
+                    padding: "4px 1px",
                     minHeight: 92,
                     color: "inherit",
                     font: "inherit",
@@ -461,7 +462,8 @@ function ScheduleWeek() {
                     day[r] ? (
                       <span
                         key={r}
-                        style={{ fontSize: 9.5, lineHeight: "13px", fontWeight: 600, color: ROLE_COLORS[r], maxWidth: "100%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                        className="month-name"
+                        style={{ color: ROLE_COLORS[r] }}
                       >
                         {monthName(day[r]!.staffId)}
                       </span>
