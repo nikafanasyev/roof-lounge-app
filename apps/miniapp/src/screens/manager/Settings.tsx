@@ -131,12 +131,31 @@ export default function Settings() {
         <NumField label="Красная подсветка" value={draft.coalLateMin} min={0} max={10} suffix="мин после" onChange={(n) => setDraft((d) => ({ ...d, coalLateMin: n }))} />
       </div>
 
+      <div className="eyebrow" style={{ marginTop: 14 }}>Кто раздаёт зарплату (табель на выдачу)</div>
+      <div className="card">
+        {draft.payers.map((p, i) => (
+          <div key={i} className="card-row" style={{ gap: 8, marginTop: i === 0 ? 0 : 8 }}>
+            <input
+              type="text"
+              value={p}
+              onChange={(e) => setDraft((d) => ({ ...d, payers: d.payers.map((x, idx) => (idx === i ? e.target.value : x)) }))}
+            />
+            <button className="muted" style={{ background: "none", border: "none", cursor: "pointer", fontSize: 16 }} onClick={() => setDraft((d) => ({ ...d, payers: d.payers.filter((_, idx) => idx !== i) }))} aria-label="Удалить">
+              ✕
+            </button>
+          </div>
+        ))}
+        <button className="btn secondary" style={{ marginTop: 10 }} onClick={() => setDraft((d) => ({ ...d, payers: [...d.payers, ""] }))}>
+          + Плательщик
+        </button>
+      </div>
+
       <button
         className="btn primary"
         style={{ marginTop: 16 }}
         disabled={!dirty}
         onClick={() => {
-          saveVenueSettings(draft);
+          saveVenueSettings({ ...draft, payers: draft.payers.map((p) => p.trim()).filter(Boolean) });
           setJustSaved(true);
           setTimeout(() => setJustSaved(false), 2000);
         }}

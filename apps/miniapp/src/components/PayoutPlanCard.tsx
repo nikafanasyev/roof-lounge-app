@@ -1,0 +1,242 @@
+import { useEffect, useState } from "react";
+import { useStore } from "@/data/useStore";
+import {
+  computeNdflOnTop,
+  loadPayoutPlans,
+  newPayoutExtraId,
+  paidForPeriod,
+  payoutPlanFor,
+  payoutPlansStore,
+  payoutsStore,
+  previousPayrollPeriodStart,
+  savePayoutPlan,
+  venueSettingsStore,
+} from "@/data/repo";
+import type { PayoutPlan, PayrollPeriod } from "@/data/repo";
+
+function money(n: number): string {
+  return Math.round(n).toLocaleString("ru-RU") + " ₽";
+}
+
+export interface PlanStaffRow {
+  staffId: string;
+  name: string;
+  net: number;
+}
+
+const UNASSIGNED = "Не распределено";
+
+/**
+ * «Табель на выдачу» периода: кто кому платит (фидбек Никиты 07.12.2026).
+ * Сверху — таблица по плательщикам (к выдаче / выдано / остаток + НДФЛ и итого),
+ * ниже — у каждого сотрудника выбор плательщика и ручные строки.
+ */
+export function PayoutPlanCard({ period, staff }: { period: PayrollPeriod; staff: PlanStaffRow[] }) {
+  useStore(payoutPlansStore);
+  useStore(payoutsStore);
+  const settings = useStore(venueSettingsStore);
+  const plan = payoutPlanFor(period.start);
+  const [adding, setAdding] = useState(false);
+  const [exPayer, setExPayer] = useState(settings.payers[0] ?? "");
+  const [exLabel, setExLabel] = useState("");
+  const [exAmount, setExAmount] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [saveError, setSaveError] = useState(false);
+
+  useEffect(() => {
+    loadPayoutPlans();
+  }, []);
+
+  async function save(next: PayoutPlan) {
+    const ok = await savePayoutPlan(period.start, next);
+    setSaveError(!ok);
+  }
+
+  const payers = Array.from(new Set([...settings.payers, ...Object.values(plan.assign), ...plan.extras.map((e) => e.payer)])).filter(Boolean);
+
+  type Col = { due: number; paid: number; who: string[] };
+  const cols = new Map<string, Col>();
+  const col = (p: string) => {
+    if (!cols.has(p)) cols.set(p, { due: 0, paid: 0, who: [] });
+    return cols.get(p)!;
+  };
+  for (const p of payers) col(p);
+  for (const s of staff) {
+    const payer = plan.assign[s.staffId] || UNASSIGNED;
+    const c = col(payer);
+    c.due += s.net;
+    c.paid += Math.min(paidForPeriod(s.staffId, period), Math.max(s.net, 0));
+    c.who.push(s.name.split(" ")[0]);
+  }
+  for (const e of plan.extras) {
+    const c = col(e.payer);
+    c.due += e.amount;
+    if (e.paid) c.paid += e.amount;
+    c.who.push(`${e.label} (${e.amount > 0 ? "+" : "−"}${money(Math.abs(e.amount))})`);
+  }
+  const rows = Array.from(cols.entries()).filter(([p, c]) => p !== UNASSIGNED || c.due !== 0 || c.who.length);
+  const tot = rows.reduce((a, [, c]) => ({ due: a.due + c.due, paid: a.paid + c.paid }), { due: 0, paid: 0 });
+  const prevPlan = payoutPlanFor(previousPayrollPeriodStart(period.start));
+  const hasAssign = Object.keys(plan.assign).length > 0;
+
+  function copyText() {
+    const text = rows
+      .filter(([p]) => p !== UNASSIGNED)
+      .map(([p, c]) => `${p}: ${c.who.join(", ") || "—"} — ${money(c.due)}`)
+      .join("\n");
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  }
+
+  const cell = { padding: "6px 4px", textAlign: "right" as const, whiteSpace: "nowrap" as const };
+  const head = { ...cell, fontSize: 12, color: "var(--muted)", fontWeight: 600 };
+
+  return (
+    <div className="card">
+      <div className="card-row" style={{ marginBottom: 8 }}>
+        <span style={{ fontWeight: 700 }}>Табель на выдачу</span>
+        <button className="chip" style={{ cursor: "pointer" }} onClick={copyText}>
+          {copied ? "Скопировано ✓" : "Текст для чата"}
+        </button>
+      </div>
+
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 14 }}>
+          <thead>
+            <tr>
+              <th style={{ ...head, textAlign: "left" }}>Кто платит</th>
+              <th style={head}>К выдаче</th>
+              <th style={head}>Выдано</th>
+              <th style={head}>Остаток</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(([p, c]) => (
+              <tr key={p} style={{ borderTop: "1px solid var(--border)" }}>
+                <td style={{ ...cell, textAlign: "left", whiteSpace: "normal" }}>
+                  <div style={{ color: p === UNASSIGNED ? "var(--danger)" : undefined }}>{p}</div>
+                  <div className="muted" style={{ fontSize: 12 }}>{c.who.join(", ") || "—"}</div>
+                </td>
+                <td style={cell}>{money(c.due)}</td>
+                <td style={cell}>{money(c.paid)}</td>
+                <td style={{ ...cell, color: c.due - c.paid > 0 ? "var(--danger)" : undefined }}>{money(c.due - c.paid)}</td>
+              </tr>
+            ))}
+            {[
+              { label: "На руки", due: tot.due, paid: tot.paid },
+              { label: "НДФЛ", due: computeNdflOnTop(tot.due), paid: computeNdflOnTop(tot.paid) },
+              { label: "Итого", due: tot.due + computeNdflOnTop(tot.due), paid: tot.paid + computeNdflOnTop(tot.paid) },
+            ].map((r, i) => (
+              <tr key={r.label} style={{ borderTop: i === 0 ? "2px solid var(--border)" : "1px solid var(--border)", fontWeight: 700 }}>
+                <td style={{ ...cell, textAlign: "left" }}>{r.label}</td>
+                <td style={cell}>{money(r.due)}</td>
+                <td style={cell}>{money(r.paid)}</td>
+                <td style={cell}>{money(r.due - r.paid)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="eyebrow" style={{ marginTop: 14 }}>Кто кому платит</div>
+      {!hasAssign && Object.keys(prevPlan.assign).length > 0 && (
+        <button className="btn secondary" style={{ marginBottom: 8 }} onClick={() => save({ ...plan, assign: { ...prevPlan.assign } })}>
+          Как в прошлом периоде
+        </button>
+      )}
+      {staff.map((s) => (
+        <div key={s.staffId} className="card-row" style={{ borderTop: "1px solid var(--border)", padding: "6px 0", gap: 8 }}>
+          <span style={{ flex: 1 }}>
+            {s.name} <span className="muted" style={{ fontSize: 13 }}>· {money(s.net)}</span>
+          </span>
+          <select
+            value={plan.assign[s.staffId] ?? ""}
+            onChange={(e) => {
+              const assign = { ...plan.assign };
+              if (e.target.value) assign[s.staffId] = e.target.value;
+              else delete assign[s.staffId];
+              save({ ...plan, assign });
+            }}
+            style={{ width: "auto", minWidth: 120 }}
+          >
+            <option value="">— кто платит</option>
+            {payers.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+        </div>
+      ))}
+
+      {plan.extras.length > 0 && <div className="eyebrow" style={{ marginTop: 14 }}>Доп. строки</div>}
+      {plan.extras.map((e) => (
+        <div key={e.id} className="card-row" style={{ borderTop: "1px solid var(--border)", padding: "6px 0", gap: 8 }}>
+          <label style={{ display: "flex", alignItems: "center", gap: 6, flex: 1 }}>
+            <input
+              type="checkbox"
+              checked={!!e.paid}
+              onChange={(ev) => save({ ...plan, extras: plan.extras.map((x) => (x.id === e.id ? { ...x, paid: ev.target.checked } : x)) })}
+            />
+            <span>
+              {e.payer}: {e.label} <span className="muted">{e.paid ? "· выдано" : ""}</span>
+            </span>
+          </label>
+          <span style={{ fontWeight: 600, color: e.amount < 0 ? "var(--danger)" : undefined }}>
+            {e.amount < 0 ? "−" : "+"}
+            {money(Math.abs(e.amount))}
+          </span>
+          <button className="muted" style={{ background: "none", border: "none", cursor: "pointer", fontSize: 16 }} onClick={() => save({ ...plan, extras: plan.extras.filter((x) => x.id !== e.id) })} aria-label="Удалить">
+            ✕
+          </button>
+        </div>
+      ))}
+
+      {adding ? (
+        <div style={{ marginTop: 10, display: "grid", gap: 8 }}>
+          <select value={exPayer} onChange={(e) => setExPayer(e.target.value)}>
+            {payers.map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+          <input type="text" value={exLabel} onChange={(e) => setExLabel(e.target.value)} placeholder="Что: остаток, замены, Аскар…" />
+          <input type="text" inputMode="numeric" value={exAmount} onChange={(e) => setExAmount(e.target.value)} placeholder="Сумма, можно с минусом: -17400" />
+          <div className="btn-row">
+            <button
+              className="btn primary"
+              disabled={!exPayer || !exLabel.trim() || !Number(exAmount.replace(/[\s₽]/g, "").replace(",", ".").replace("−", "-"))}
+              onClick={() => {
+                const amount = Number(exAmount.replace(/[\s₽]/g, "").replace(",", ".").replace("−", "-"));
+                save({ ...plan, extras: [...plan.extras, { id: newPayoutExtraId(), payer: exPayer, label: exLabel.trim(), amount }] });
+                setExLabel("");
+                setExAmount("");
+                setAdding(false);
+              }}
+            >
+              Добавить
+            </button>
+            <button className="btn secondary" onClick={() => setAdding(false)}>
+              Отмена
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button className="btn secondary" style={{ marginTop: 10 }} onClick={() => setAdding(true)}>
+          + Строка (остаток, замены, удержание)
+        </button>
+      )}
+      {saveError && (
+        <div style={{ color: "var(--danger)", fontSize: 13, marginTop: 8 }}>
+          Не сохранилось — нужно выполнить SQL 0046 (таблица payout_plans).
+        </div>
+      )}
+      <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+        «Выдано» — записанные выплаты сотрудникам этого плательщика за период и отмеченные галочкой доп. строки. Список плательщиков — в Настройках.
+      </div>
+    </div>
+  );
+}
