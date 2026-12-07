@@ -934,8 +934,9 @@ async function loadPayouts() {
       date: r.date,
       amount: Number(r.amount),
       note: r.note ?? undefined,
-      kind: r.kind === "advance" ? "advance" : "salary",
+      kind: r.kind === "advance" ? "advance" : r.kind === "carry" ? "carry" : "salary",
       fromCash: !!r.from_cash,
+      periodStart: r.period_start ? String(r.period_start).slice(0, 10) : undefined,
       deletedAt: r.deleted_at ?? undefined,
       deletedByName: r.deleted_by_name ?? undefined,
       deleteReason: r.delete_reason ?? undefined,
@@ -2888,14 +2889,14 @@ export function deletePayout(id: string, reason: string) {
  * только в кабинете руководителя) вызывает это с суммой "К выплате" этого
  * периода по умолчанию — можно поправить вручную, если выплатили не всё.
  */
-export function addPayout(staffId: string, amount: number, dateIso?: string, note?: string, kind: "salary" | "advance" = "salary", fromCash = false) {
+export function addPayout(staffId: string, amount: number, dateIso?: string, note?: string, kind: "salary" | "advance" | "carry" = "salary", fromCash = false, periodStart?: string) {
   const date = dateIso || new Date().toISOString().slice(0, 10);
-  const entry: PayoutRecord = { id: uid(), staffId, date, amount, note: note || undefined, kind, ...(fromCash ? { fromCash: true } : {}) };
+  const entry: PayoutRecord = { id: uid(), staffId, date, amount, note: note || undefined, kind, ...(fromCash ? { fromCash: true } : {}), ...(periodStart ? { periodStart } : {}) };
   payoutsStore.update((list) => [entry, ...list]);
   if (isSupabaseConfigured && supabase) {
     supabase
       .from("payouts")
-      .insert({ id: entry.id, staff_id: staffId, date, amount, note: note || null, kind, ...(fromCash ? { from_cash: true } : {}) })
+      .insert({ id: entry.id, staff_id: staffId, date, amount, note: note || null, kind, ...(fromCash ? { from_cash: true } : {}), ...(periodStart ? { period_start: periodStart } : {}) })
       .then(({ error }) => error && logSyncError("addPayout", error));
   }
 }
@@ -3118,7 +3119,7 @@ export interface PayrollSummary {
 export function computePayrollSummaryForStaff(staffId: string): PayrollSummary {
   const shifts = listShiftPayrollForStaff(staffId);
   const adjustments = listAdjustmentsForStaff(staffId);
-  const payouts = listPayoutsForStaff(staffId);
+  const payouts = listPayoutsForStaff(staffId).filter((p) => p.kind !== "carry");
   const fromShifts = shifts.reduce((sum, s) => sum + s.salary, 0);
   const paid = payouts.reduce((sum, p) => sum + p.amount, 0);
   const fines = adjustments.filter((a) => a.type === "fine").reduce((sum, a) => sum + a.amount, 0);
@@ -3404,7 +3405,9 @@ export interface PayrollPeriodSummary {
   period: PayrollPeriod;
   earned: number;
   paid: number;
+  /** К выплате с учётом переноса, округлено до 100 ₽ вниз, минус уже выданное. */
   due: number;
+  settlement: StaffSettlement;
 }
 
 export function computePayrollPeriodSummary(staffId: string, period: PayrollPeriod): PayrollPeriodSummary {
@@ -3414,18 +3417,12 @@ export function computePayrollPeriodSummary(staffId: string, period: PayrollPeri
   };
   const shifts = listShiftPayrollForStaff(staffId).filter((s) => inRange(s.date));
   const adjustments = listAdjustmentsForStaff(staffId).filter((a) => inRange(a.date));
-  // Выплата считается "за этот период", если её дата попадает в сам период
-  // или между концом периода и днём выплаты включительно.
-  const payouts = listPayoutsForStaff(staffId).filter((p) => {
-    const d = p.date.slice(0, 10);
-    return d >= period.start && d <= period.payoutDate;
-  });
   const fromShifts = shifts.reduce((sum, s) => sum + s.salary, 0);
   const fines = adjustments.filter((a) => a.type === "fine").reduce((sum, a) => sum + a.amount, 0);
   const bonuses = adjustments.filter((a) => a.type === "bonus").reduce((sum, a) => sum + a.amount, 0);
   const earned = fromShifts + bonuses - fines;
-  const paid = payouts.reduce((sum, p) => sum + p.amount, 0);
-  return { period, earned, paid, due: earned - paid };
+  const settlement = staffSettlement(staffId, period, earned);
+  return { period, earned, paid: settlement.paid + settlement.cash, due: settlement.remaining, settlement };
 }
 
 /** "К выплате", разбитое на два актуальных периода — см. getActivePayrollPeriods. */
@@ -4204,11 +4201,71 @@ export function newPayoutExtraId(): string {
   return uid();
 }
 
-/** Выплаты сотруднику, относящиеся к периоду (как в computePayrollPeriodSummary). fromCash: только «из кассы» / только остальные. */
+/**
+ * Выплата относится к периоду: явно (period_start, 0048) или, для старых записей,
+ * если её дата в самом периоде или до дня выплаты включительно.
+ */
+export function payoutBelongsToPeriod(p: PayoutRecord, period: PayrollPeriod): boolean {
+  if (p.periodStart) return p.periodStart === period.start;
+  const d = p.date.slice(0, 10);
+  return d >= period.start && d <= period.payoutDate;
+}
+
+/** Выплаты сотруднику за период (без переносов). fromCash: только «из кассы» / только остальные. */
 export function paidForPeriod(staffId: string, period: PayrollPeriod, fromCash = false): number {
   return listPayoutsForStaff(staffId)
-    .filter((p) => p.date.slice(0, 10) >= period.start && p.date.slice(0, 10) <= period.payoutDate && !!p.fromCash === fromCash)
+    .filter((p) => p.kind !== "carry" && payoutBelongsToPeriod(p, period) && !!p.fromCash === fromCash)
     .reduce((sum, p) => sum + p.amount, 0);
+}
+
+// --- Округление ЗП до 100 ₽ вниз с переносом остатка (фидбек Никиты 07.12.2026) ---
+// К выплате = (на руки + перенос с прошлой выплаты − выданное из кассы), округлённое
+// до 100 ₽ в меньшую сторону. Остаток (<100 ₽) при выплате фиксируется как перенос:
+// запись carry +N в этом периоде и −N в следующем (в расходы не попадает).
+
+export interface StaffSettlement {
+  net: number; // на руки за период
+  carryIn: number; // перенос с прошлой выплаты
+  cash: number; // выдано из кассы
+  toPay: number; // net + carryIn − cash
+  payable: number; // toPay, округлённое до 100 ₽ вниз
+  paid: number; // выдано плательщиками (выплаты и авансы, без кассы)
+  carryOut: number; // уже зафиксированный перенос на следующую выплату
+  carryPending: number; // перенос, который зафиксируется при выплате
+  remaining: number; // payable − paid
+}
+
+export function staffSettlement(staffId: string, period: PayrollPeriod, net: number): StaffSettlement {
+  const list = listPayoutsForStaff(staffId).filter((p) => payoutBelongsToPeriod(p, period));
+  const sum = (f: (p: PayoutRecord) => boolean) => list.filter(f).reduce((a, p) => a + p.amount, 0);
+  const carryIn = -sum((p) => p.kind === "carry" && p.amount < 0);
+  const carryOut = sum((p) => p.kind === "carry" && p.amount > 0);
+  const cash = sum((p) => p.kind !== "carry" && !!p.fromCash);
+  const paid = sum((p) => p.kind !== "carry" && !p.fromCash);
+  const toPay = Math.round(net + carryIn - cash);
+  const payable = Math.max(0, Math.floor(toPay / 100) * 100);
+  const carryPending = carryOut > 0 ? 0 : Math.max(0, toPay - payable);
+  return { net, carryIn, cash, toPay, payable, paid, carryOut, carryPending, remaining: Math.max(0, payable - paid) };
+}
+
+function nextPayrollPeriod(period: PayrollPeriod): PayrollPeriod {
+  const { year, month, day } = monthDayFromIso(period.end);
+  return getPayrollPeriodForDate(ymd(year, month, day + 1));
+}
+
+/**
+ * «Выдано»: записать выплату на остаток (кратно 100 ₽) и зафиксировать перенос
+ * копеек на следующую выплату. amount — если выдали не всю сумму.
+ */
+export function settleStaffPeriod(staffId: string, period: PayrollPeriod, net: number, amount?: number, note?: string) {
+  const s = staffSettlement(staffId, period, net);
+  const today = new Date().toISOString().slice(0, 10);
+  const value = amount ?? s.remaining;
+  if (value > 0) addPayout(staffId, value, today, note || `ЗП ${period.label}`, "salary", false, period.start);
+  if (s.carryPending > 0) {
+    addPayout(staffId, s.carryPending, today, "Перенос на следующую выплату", "carry", false, period.start);
+    addPayout(staffId, -s.carryPending, today, `Перенос с выплаты ${period.label}`, "carry", false, nextPayrollPeriod(period).start);
+  }
 }
 
 /** Предыдущий период (для «как в прошлый раз»). */

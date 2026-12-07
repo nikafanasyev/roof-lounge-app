@@ -4,7 +4,8 @@ import {
   computeNdflOnTop,
   loadPayoutPlans,
   newPayoutExtraId,
-  paidForPeriod,
+  settleStaffPeriod,
+  staffSettlement,
   payoutPlanFor,
   payoutPlansStore,
   payoutsStore,
@@ -36,16 +37,18 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
   useStore(payoutsStore);
   const settings = useStore(venueSettingsStore);
   const plan = payoutPlanFor(period.start);
-  // Выданное из кассы (например, расчёт уволенного) в табель плательщиков не идёт.
+  // К выдаче — с переносом и округлением до 100 ₽ вниз; выданное из кассы
+  // (например, расчёт уволенного) в табель плательщиков не идёт.
   const staff = staffAll
-    .map((s) => ({ ...s, net: s.net - paidForPeriod(s.staffId, period, true) }))
-    .filter((s) => s.net > 0 || plan.assign[s.staffId]);
+    .map((s) => ({ ...s, st: staffSettlement(s.staffId, period, s.net) }))
+    .filter((s) => s.st.payable > 0 || s.st.paid > 0 || plan.assign[s.staffId]);
   const [adding, setAdding] = useState(false);
   const [exPayer, setExPayer] = useState(settings.payers[0] ?? "");
   const [exLabel, setExLabel] = useState("");
   const [exAmount, setExAmount] = useState("");
   const [copied, setCopied] = useState(false);
   const [saveError, setSaveError] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
 
   useEffect(() => {
     loadPayoutPlans();
@@ -68,8 +71,8 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
   for (const s of staff) {
     const payer = plan.assign[s.staffId] || UNASSIGNED;
     const c = col(payer);
-    c.due += s.net;
-    c.paid += Math.min(paidForPeriod(s.staffId, period), Math.max(s.net, 0));
+    c.due += s.st.payable;
+    c.paid += Math.min(s.st.paid, s.st.payable);
     c.who.push(s.name.split(" ")[0]);
   }
   for (const e of plan.extras) {
@@ -153,8 +156,31 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
       {staff.map((s) => (
         <div key={s.staffId} className="card-row" style={{ borderTop: "1px solid var(--border)", padding: "6px 0", gap: 8 }}>
           <span style={{ flex: 1 }}>
-            {s.name} <span className="muted" style={{ fontSize: 13 }}>· {money(s.net)}</span>
+            {s.name} <span className="muted" style={{ fontSize: 13 }}>· {money(s.st.payable)}</span>
+            {(s.st.carryIn > 0 || s.st.carryOut > 0 || s.st.carryPending > 0) && (
+              <div className="muted" style={{ fontSize: 12 }}>
+                {s.st.carryIn > 0 ? `+${money(s.st.carryIn)} перенос с прошлой выплаты` : ""}
+                {s.st.carryIn > 0 && (s.st.carryOut > 0 || s.st.carryPending > 0) ? " · " : ""}
+                {s.st.carryOut > 0 ? `${money(s.st.carryOut)} перенесено на след. выплату` : s.st.carryPending > 0 ? `${money(s.st.carryPending)} перенесётся на след. выплату` : ""}
+              </div>
+            )}
           </span>
+          {s.st.remaining > 0 ? (
+            <button
+              className="chip accent"
+              style={{ cursor: "pointer", flex: "none" }}
+              onClick={() => {
+                if (confirmId === s.staffId) {
+                  settleStaffPeriod(s.staffId, period, s.net);
+                  setConfirmId(null);
+                } else setConfirmId(s.staffId);
+              }}
+            >
+              {confirmId === s.staffId ? `Выдать ${money(s.st.remaining)}?` : "Выдано"}
+            </button>
+          ) : s.st.payable > 0 ? (
+            <span className="chip" style={{ flex: "none" }}>✓ выдано</span>
+          ) : null}
           <select
             value={plan.assign[s.staffId] ?? ""}
             onChange={(e) => {
@@ -239,7 +265,7 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
         </div>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        «Выдано» — записанные выплаты сотрудникам этого плательщика за период и отмеченные галочкой доп. строки. Выданное из кассы в табель не входит. Список плательщиков — в Настройках.
+        Суммы округлены до 100 ₽ вниз, остаток переносится на следующую выплату. Кнопка «Выдано» записывает выплату сотруднику (видна в его карточке) и фиксирует перенос. «Выдано» в таблице — записанные выплаты и отмеченные галочкой доп. строки. Выданное из кассы в табель не входит. Список плательщиков — в Настройках.
       </div>
     </div>
   );

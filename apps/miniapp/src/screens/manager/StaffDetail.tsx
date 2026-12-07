@@ -413,7 +413,7 @@ function AdvancesCard({ staffId }: { staffId: string }) {
                   <span>
                     {new Date(`${p.date.slice(0, 10)}T12:00:00`).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })}{" "}
                     <span className={`chip ${p.kind === "advance" && !removed ? "accent" : ""}`} style={{ fontSize: 11, marginLeft: 4 }}>
-                      {p.kind === "advance" ? "аванс" : "выплата"}
+                      {p.kind === "advance" ? "аванс" : p.kind === "carry" ? "перенос" : "выплата"}
                     </span>
                     {p.fromCash && <span className="chip" style={{ fontSize: 11, marginLeft: 4 }}>из кассы</span>}
                     {p.note && <span className="muted" style={{ fontSize: 12 }}> · {p.note}</span>}
