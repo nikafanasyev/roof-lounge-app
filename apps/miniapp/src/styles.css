@@ -1398,3 +1398,71 @@ input[type="date"]::-webkit-date-and-time-value {
   text-transform: uppercase;
   color: var(--muted, #8a8f98);
 }
+
+/* --- Компьютер (Telegram Desktop / браузер), фидбек Никиты 07.12.2026 ---
+   На телефоне .app-main — та же колонка, что и раньше. От 900px меню всегда
+   открыто слева, контент до 1080px по центру, плитки по 4 в ряд, окна-листы
+   по центру экрана, а не прилипают к низу. */
+.app-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+@media (min-width: 900px) {
+  .app.app-desktop {
+    max-width: none;
+    flex-direction: row;
+  }
+  .side-nav {
+    width: 250px;
+    flex: none;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+    background: var(--surface);
+    border-right: 1px solid var(--border);
+  }
+  .side-nav-title {
+    padding: 18px 18px 6px;
+    font-weight: 700;
+    font-size: 15px;
+  }
+  .app-desktop .top-bar,
+  .app-desktop .screen {
+    width: 100%;
+    max-width: 1080px;
+    margin-left: auto;
+    margin-right: auto;
+    box-sizing: border-box;
+  }
+  .app-desktop .top-bar:empty {
+    display: none;
+  }
+  .app-desktop .screen {
+    padding: 28px 32px 64px;
+  }
+  .app-desktop h1 {
+    font-size: 26px;
+  }
+  .app-desktop .stat-grid:not(.cols-3) {
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  }
+  .sheet-overlay {
+    align-items: center !important;
+  }
+  .sheet-box {
+    border-radius: 16px !important;
+    padding-bottom: 20px !important;
+  }
+  .sheet-backdrop {
+    align-items: center;
+  }
+  .sheet-panel {
+    max-width: 560px;
+    border-radius: var(--radius);
+    border: 1px solid var(--border);
+  }
+}

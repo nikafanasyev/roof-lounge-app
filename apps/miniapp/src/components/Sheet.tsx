@@ -18,10 +18,12 @@ export default function Sheet({ onClose, children }: { onClose: () => void; chil
   return createPortal(
     <div
       onClick={onClose}
+      className="sheet-overlay"
       style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 1000, display: "flex", alignItems: "flex-end", justifyContent: "center" }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
+        className="sheet-box"
         style={{
           width: "100%",
           maxWidth: 560,
