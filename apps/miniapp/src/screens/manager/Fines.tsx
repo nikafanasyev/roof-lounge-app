@@ -1,11 +1,23 @@
 import { useState } from "react";
 import { useStore } from "@/data/useStore";
-import { addAdjustment, adjustmentsStore, deleteAdjustment, lateProposalsStore, listActiveStaffDirectory, listAllAdjustments, listPendingLateProposals, listStaffDirectory, resolveLateProposal, staffDirectoryStore } from "@/data/repo";
+import { addAdjustment, adjustmentsStore, deleteAdjustment, getActivePayrollPeriods, lateProposalsStore, listActiveStaffDirectory, listAllAdjustments, listPendingLateProposals, listStaffDirectory, resolveLateProposal, staffDirectoryStore } from "@/data/repo";
 import type { AdjustmentType } from "@/types";
 
 function money(n: number): string {
   return n.toLocaleString("ru-RU") + " ₽";
 }
+
+function isoDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dayHeader(iso: string): string {
+  const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
+  const s = new Date(y, m - 1, d, 12).toLocaleDateString("ru-RU", { weekday: "short", day: "numeric", month: "long", year: y === new Date().getFullYear() ? undefined : "numeric" });
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+type PeriodKey = "all" | "payCur" | "payPrev" | "month" | "prevMonth" | "custom";
 
 /**
  * Начисление штрафов/премий для руководителя — раньше такая форма была
@@ -38,9 +50,28 @@ export default function Fines() {
   const [search, setSearch] = useState("");
   const needle = search.trim().toLowerCase();
   const staffNames = new Map(listStaffDirectory().map((s) => [s.id, s.name]));
+  // Фильтры и сортировка (фидбек Никиты 11.12.2026, как в «Расходах»).
+  const [period, setPeriod] = useState<PeriodKey>("all");
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+  const [staffFilter, setStaffFilter] = useState("");
+  const [typeFilter, setTypeFilter] = useState<"" | AdjustmentType>("");
+  const [sort, setSort] = useState<"new" | "old" | "big" | "small">("new");
+  const [payPrev, payCur] = getActivePayrollPeriods();
+  const now = new Date();
+  const range: [string, string] | null =
+    period === "payCur" ? [payCur.start, payCur.end]
+    : period === "payPrev" ? [payPrev.start, payPrev.end]
+    : period === "month" ? [isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), isoDay(now)]
+    : period === "prevMonth" ? [isoDay(new Date(now.getFullYear(), now.getMonth() - 1, 1)), isoDay(new Date(now.getFullYear(), now.getMonth(), 0))]
+    : period === "custom" ? [fromDate || "0000-00-00", toDate || "9999-99-99"]
+    : null;
   const entries = allEntries.filter((a) => {
     if (filter === "deleted" && !a.deletedAt) return false;
     if (filter === "active" && a.deletedAt) return false;
+    if (range && (a.date.slice(0, 10) < range[0] || a.date.slice(0, 10) > range[1])) return false;
+    if (staffFilter && a.staffId !== staffFilter) return false;
+    if (typeFilter && a.type !== typeFilter) return false;
     if (!needle) return true;
     const [y, m, d] = a.date.slice(0, 10).split("-");
     const hay = [staffNames.get(a.staffId), a.reason, a.type === "fine" ? "штраф" : "премия", a.deletedByName, a.deleteReason, a.date.slice(0, 10), `${d}.${m}.${y}`, `${d}.${m}`, String(a.amount)]
@@ -48,7 +79,18 @@ export default function Fines() {
       .join(" ")
       .toLowerCase();
     return needle.split(/\s+/).every((w) => hay.includes(w));
+  }).sort((a, b) =>
+    sort === "new" ? b.date.localeCompare(a.date) : sort === "old" ? a.date.localeCompare(b.date) : sort === "big" ? b.amount - a.amount : a.amount - b.amount,
+  );
+  const byDate = sort === "new" || sort === "old";
+  const sumOf = (list: typeof entries) => ({
+    fines: list.filter((a) => a.type === "fine" && !a.deletedAt).reduce((s, a) => s + a.amount, 0),
+    bonuses: list.filter((a) => a.type === "bonus" && !a.deletedAt).reduce((s, a) => s + a.amount, 0),
   });
+  const totals = sumOf(entries);
+  const fmtTotals = (t: { fines: number; bonuses: number }) =>
+    [t.fines ? `−${money(t.fines)}` : "", t.bonuses ? `+${money(t.bonuses)}` : ""].filter(Boolean).join(" · ");
+  const staffOptions = listStaffDirectory().slice().sort((a, b) => a.name.localeCompare(b.name, "ru"));
   // Для выбора "Кому" в форме — только действующие сотрудники (уволенному
   // новый штраф не начислить), но для подписи уже существующих записей
   // нужны ВСЕ (включая уволенных) — иначе после увольнения его старые
@@ -180,13 +222,63 @@ export default function Fines() {
         onChange={(e) => setSearch(e.target.value)}
         style={{ marginBottom: 12 }}
       />
-      {entries.length === 0 && (
-        <div className="list-empty">{needle ? "Ничего не найдено" : filter === "deleted" ? "Удалённых записей нет" : "Записей пока нет"}</div>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, justifyContent: "flex-end", marginBottom: 8 }}>
+        <select value={period} onChange={(e) => setPeriod(e.target.value as PeriodKey)} style={{ width: "auto" }} aria-label="Период">
+          <option value="all">Всё время</option>
+          <option value="payCur">Период ЗП: {payCur.label}</option>
+          <option value="payPrev">Период ЗП: {payPrev.label}</option>
+          <option value="month">Этот месяц</option>
+          <option value="prevMonth">Прошлый месяц</option>
+          <option value="custom">Свои даты…</option>
+        </select>
+        <select value={staffFilter} onChange={(e) => setStaffFilter(e.target.value)} style={{ width: "auto", maxWidth: 180 }} aria-label="Сотрудник">
+          <option value="">Все сотрудники</option>
+          {staffOptions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.name}
+            </option>
+          ))}
+        </select>
+        <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as "" | AdjustmentType)} style={{ width: "auto" }} aria-label="Тип">
+          <option value="">Штрафы и премии</option>
+          <option value="fine">Только штрафы</option>
+          <option value="bonus">Только премии</option>
+        </select>
+        <select value={sort} onChange={(e) => setSort(e.target.value as typeof sort)} style={{ width: "auto" }} aria-label="Сортировка">
+          <option value="new">Сначала новые</option>
+          <option value="old">Сначала старые</option>
+          <option value="big">Сумма ↓</option>
+          <option value="small">Сумма ↑</option>
+        </select>
+      </div>
+      {period === "custom" && (
+        <div style={{ display: "flex", gap: 6, justifyContent: "flex-end", alignItems: "center", marginBottom: 8 }}>
+          <input type="date" value={fromDate} onChange={(e) => setFromDate(e.target.value)} style={{ width: "auto" }} />
+          <span className="muted">–</span>
+          <input type="date" value={toDate} onChange={(e) => setToDate(e.target.value)} style={{ width: "auto" }} />
+        </div>
       )}
-      {entries.map((a) => {
+      {(range || staffFilter || typeFilter) && entries.length > 0 && (
+        <div className="muted" style={{ fontSize: 13, textAlign: "right", marginBottom: 8 }}>
+          {entries.length} записей · {fmtTotals(totals) || "0 ₽"}
+        </div>
+      )}
+      {entries.length === 0 && (
+        <div className="list-empty">{needle || range || staffFilter || typeFilter ? "Ничего не найдено" : filter === "deleted" ? "Удалённых записей нет" : "Записей пока нет"}</div>
+      )}
+      {entries.map((a, idx) => {
+        const day = a.date.slice(0, 10);
+        const newDay = byDate && (idx === 0 || entries[idx - 1].date.slice(0, 10) !== day);
         const isDeleted = Boolean(a.deletedAt);
         return (
-          <div key={a.id} className="card" style={{ opacity: isDeleted ? 0.55 : 1 }}>
+          <div key={a.id}>
+          {newDay && (
+            <div className="card-row" style={{ margin: idx === 0 ? "4px 4px 6px" : "16px 4px 6px" }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>{dayHeader(day)}</span>
+              <span className="muted" style={{ fontSize: 13 }}>{fmtTotals(sumOf(entries.filter((x) => x.date.slice(0, 10) === day)))}</span>
+            </div>
+          )}
+          <div className="card" style={{ opacity: isDeleted ? 0.55 : 1 }}>
             <div className="card-row">
               <div>
                 <div style={{ fontWeight: 700, textDecoration: isDeleted ? "line-through" : "none" }}>
@@ -201,7 +293,7 @@ export default function Fines() {
                   </div>
                 )}
               </div>
-              <span style={{ fontWeight: 700, color: a.type === "bonus" ? "var(--good)" : "var(--danger)", textDecoration: isDeleted ? "line-through" : "none" }}>
+              <span style={{ fontWeight: 700, whiteSpace: "nowrap", flex: "none", color: a.type === "bonus" ? "var(--good)" : "var(--danger)", textDecoration: isDeleted ? "line-through" : "none" }}>
                 {a.type === "bonus" ? "+" : "−"}
                 {money(a.amount)}
               </span>
@@ -244,6 +336,7 @@ export default function Fines() {
                 </div>
               </div>
             )}
+          </div>
           </div>
         );
       })}
