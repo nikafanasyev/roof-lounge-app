@@ -61,10 +61,10 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
 
   const payers = Array.from(new Set([...settings.payers, ...Object.values(plan.assign), ...plan.extras.map((e) => e.payer)])).filter(Boolean);
 
-  type Col = { due: number; paid: number; who: string[] };
+  type Col = { due: number; paid: number; who: string[]; items: { label: string; amount: number; done: boolean }[] };
   const cols = new Map<string, Col>();
   const col = (p: string) => {
-    if (!cols.has(p)) cols.set(p, { due: 0, paid: 0, who: [] });
+    if (!cols.has(p)) cols.set(p, { due: 0, paid: 0, who: [], items: [] });
     return cols.get(p)!;
   };
   for (const p of payers) col(p);
@@ -74,27 +74,54 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
     c.due += s.st.payable;
     c.paid += Math.min(s.st.paid, s.st.payable);
     c.who.push(s.name.split(" ")[0]);
+    c.items.push({ label: s.name, amount: s.st.payable, done: s.st.payable > 0 && s.st.remaining === 0 });
   }
   for (const e of plan.extras) {
     const c = col(e.payer);
     c.due += e.amount;
     if (e.paid) c.paid += e.amount;
     c.who.push(`${e.label} (${e.amount > 0 ? "+" : "−"}${money(Math.abs(e.amount))})`);
+    c.items.push({ label: e.label, amount: e.amount, done: !!e.paid });
   }
   const rows = Array.from(cols.entries()).filter(([p, c]) => p !== UNASSIGNED || c.due !== 0 || c.who.length);
   const tot = rows.reduce((a, [, c]) => ({ due: a.due + c.due, paid: a.paid + c.paid }), { due: 0, paid: 0 });
   const prevPlan = payoutPlanFor(previousPayrollPeriodStart(period.start));
   const hasAssign = Object.keys(plan.assign).length > 0;
 
+  /** Текст для чата: у каждого плательщика — кому и сколько (фидбек Никиты 11.12.2026). */
   function copyText() {
-    const text = rows
-      .filter(([p]) => p !== UNASSIGNED)
-      .map(([p, c]) => `${p}: ${c.who.join(", ") || "—"} — ${money(c.due)}`)
-      .join("\n");
-    navigator.clipboard?.writeText(text).then(() => {
+    const payoutDay = new Date(`${period.payoutDate}T12:00:00`).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+    const blocks = rows
+      .filter(([p, c]) => p !== UNASSIGNED && c.items.length > 0)
+      .map(([p, c]) => {
+        const lines = c.items.map((it) => `• ${it.label} — ${it.amount < 0 ? "−" : ""}${money(Math.abs(it.amount))}${it.done ? " ✅" : ""}`);
+        const rest = c.due - c.paid;
+        const tail = c.paid > 0 ? (rest > 0 ? ` (выдано ${money(c.paid)}, осталось ${money(rest)})` : " (всё выдано)") : "";
+        return `${p} — ${money(c.due)}${tail}\n${lines.join("\n")}`;
+      });
+    const unassigned = cols.get(UNASSIGNED);
+    if (unassigned && unassigned.items.length) {
+      blocks.push(`Не распределено — ${money(unassigned.due)}\n${unassigned.items.map((it) => `• ${it.label} — ${money(it.amount)}`).join("\n")}`);
+    }
+    const text = [`ЗП ${period.label} (выплата ${payoutDay})`, ...blocks, `Итого на руки: ${money(tot.due)}`].join("\n\n");
+    const done = () => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    };
+    const fallback = () => {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand("copy");
+        done();
+      } finally {
+        ta.remove();
+      }
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+    else fallback();
   }
 
   const cell = { padding: "6px 4px", textAlign: "right" as const, whiteSpace: "nowrap" as const };
