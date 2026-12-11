@@ -3233,8 +3233,13 @@ export function computeSalaryPeriodBreakdown(): SalaryPeriodTotal[] {
     for (const sh of listShiftPayrollForStaff(s.id)) addToBucket(sh.date, sh.salary);
     for (const a of listAdjustmentsForStaff(s.id)) addToBucket(a.date, a.type === "bonus" ? a.amount : -a.amount);
   }
-  const fixedTotal = staff.reduce((sum, s) => sum + listFixedAccrualsForStaff(s.id).reduce((a, f) => a + f.amount, 0), 0);
-  if (fixedTotal > 0) addToBucket(new Date().toISOString().slice(0, 10), fixedTotal);
+  // Фикс. начисления — в каждый период, как в детализации и карточках сотрудников
+  // (fixedAccrualsForPeriod), а не только в текущий: иначе суммы расходились (фидбек 11.12.2026).
+  addToBucket(new Date().toISOString().slice(0, 10), 0);
+  for (const [key, b] of buckets) {
+    const period = getPayrollPeriodForDate(key);
+    b.net += staff.reduce((sum, s) => sum + fixedAccrualsForPeriod(s.id, period).reduce((a, f) => a + f.amount, 0), 0);
+  }
 
   return Array.from(buckets.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
