@@ -509,7 +509,7 @@ export default function Expenses() {
                 )}
               </div>
               <span
-                style={{ fontWeight: 700, color: isExpense ? "var(--danger)" : "var(--good)", textDecoration: isDeleted ? "line-through" : "none" }}
+                style={{ fontWeight: 700, whiteSpace: "nowrap", flex: "none", color: isExpense ? "var(--danger)" : "var(--good)", textDecoration: isDeleted ? "line-through" : "none" }}
               >
                 {isExpense ? "−" : "+"}
                 {money(e.amount)}
