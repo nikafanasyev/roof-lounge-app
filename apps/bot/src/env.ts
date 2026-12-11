@@ -43,4 +43,10 @@ export const env = {
   QR_POLL_START_HOUR: Number(process.env.QR_POLL_START_HOUR ?? 10),
   QR_POLL_END_HOUR: Number(process.env.QR_POLL_END_HOUR ?? 8),
   QR_POLL_INTERVAL_MS: Number(process.env.QR_POLL_INTERVAL_MS ?? 90_000),
+
+  // Ежедневный пост «кто сегодня на смене» в гостевой чат (см. guestPost.ts).
+  // Без GUEST_CHAT_ID пост не отправляется. ID чата — командой /chatid в нём.
+  GUEST_CHAT_ID: process.env.GUEST_CHAT_ID ?? "",
+  GUEST_POST_TIME: process.env.GUEST_POST_TIME ?? "12:00", // HH:MM по Москве
+  GUEST_POST_HOURS: process.env.GUEST_POST_HOURS ?? "12:00–02:00",
 };

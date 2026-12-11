@@ -5,6 +5,7 @@ import { env } from "./env";
 import { watchLoyaltyCardRequests, watchPayrollRecalcRequests, watchServiceCalls, watchShiftPhotos, watchStaffArchived, watchStaffInvites } from "./notify";
 import { startShiftNotifier } from "./shiftNotify";
 import { startFlavorProposalNotifier } from "./flavorNotify";
+import { buildGuestPost, getTodayShift, scheduleDailyGuestPost, sendGuestPost } from "./guestPost";
 import { buildExpensesWorkbook, buildSalaryWorkbook, payrollPeriodForDate } from "./reports";
 import { createLoyaltyCardInQuickResto, fetchRevenueSplitForDate, manuallyAccrueDate, manuallySyncCashSplit, debugCashSplit, scheduleDailyCashSplitSync, buildCashReconText, scheduleDailyCashRecon, scheduleCashInRegisterSync, scheduleUnclosedZoneCheck, scheduleWeeklyTechFines, watchArrivalWithoutOpen, scheduleDailyCrmCustomerSync, scheduleDailyPayrollJob, watchQuickRestoShifts, type ProcessScheduledDateResult } from "./quickresto";
 
@@ -175,6 +176,30 @@ bot.command("chatid", (ctx) => ctx.reply(`ID этого чата: ${ctx.chat.id}
 // выручку — общая нужна вручную посчитать ЗП по текущей формуле (8,5% от
 // общей выручки каждому, см. DEFAULT_SALARY_MODEL) за дни до включения
 // автоматического начисления. Формат: /revenue 02.09.2026.
+// /guestpost — предпросмотр сегодняшнего поста для гостевого чата (в личку).
+// /guestpost send — отправить его в гостевой чат прямо сейчас.
+bot.command("guestpost", async (ctx) => {
+  if (!ctx.from || !(await isReportAdmin(ctx.from.id))) {
+    await ctx.reply("Нет доступа: команда только для руководителей.");
+    return;
+  }
+  try {
+    if (ctx.match?.toString().trim() === "send") {
+      if (!env.GUEST_CHAT_ID) {
+        await ctx.reply("GUEST_CHAT_ID не задан — некуда отправлять. Добавь бота в гостевой чат, напиши там /chatid и пропиши ID в Railway.");
+        return;
+      }
+      await sendGuestPost(bot, env.GUEST_CHAT_ID);
+      await ctx.reply("Отправил пост в гостевой чат ✅");
+      return;
+    }
+    const text = buildGuestPost(await getTodayShift());
+    await ctx.reply(`Предпросмотр (в гостевой чат уйдёт в ${env.GUEST_POST_TIME}):\n\n${text}\n\nОтправить сейчас: /guestpost send`);
+  } catch (err) {
+    await ctx.reply(`Ошибка: ${(err as Error).message}`);
+  }
+});
+
 bot.command("revenue", async (ctx) => {
   if (!env.QR_LOGIN || !env.QR_PASSWORD) {
     await ctx.reply("Интеграция с Quick Resto не настроена (нет QR_LOGIN/QR_PASSWORD).");
@@ -828,6 +853,16 @@ async function main() {
     scheduleDailyCashSplitSync();
   } else {
     console.log("QR_LOGIN / QR_PASSWORD (или SUPABASE_*) не заданы — интеграция с Quick Resto выключена.");
+  }
+
+  // Ежедневный пост «кто сегодня на смене» в гостевой чат (см. guestPost.ts).
+  if (env.GUEST_CHAT_ID && env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY) {
+    const warnChatId = env.QR_CHAT_ID || env.SHIFT_PHOTOS_CHAT_ID || env.STAFF_CHAT_ID;
+    scheduleDailyGuestPost(bot, async (text) => {
+      if (warnChatId) await bot.api.sendMessage(warnChatId, text);
+    });
+  } else {
+    console.log("GUEST_CHAT_ID не задан — ежедневный пост в гостевой чат выключен.");
   }
 
   // Кнопка "Открыть Roof Lounge" в ответе на /start — обычное сообщение в
