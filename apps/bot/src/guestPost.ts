@@ -98,7 +98,8 @@ export function buildGuestPost(shift: Shift, dateIso = todayMsk()): string {
 
   const parts = [intro, ""];
   if (staffLines.length) parts.push("✅ Сегодня на смене:", ...staffLines, "");
-  parts.push(`🕓 Режим работы: ${env.GUEST_POST_HOURS}`, "", outro);
+  const hours = wd === 5 || wd === 6 ? env.GUEST_POST_HOURS_WEEKEND : env.GUEST_POST_HOURS;
+  parts.push(`🕓 Режим работы: ${hours}`, "", outro);
   return parts.join("\n");
 }
 

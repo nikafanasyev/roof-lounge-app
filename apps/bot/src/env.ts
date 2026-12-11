@@ -49,4 +49,6 @@ export const env = {
   GUEST_CHAT_ID: process.env.GUEST_CHAT_ID ?? "",
   GUEST_POST_TIME: process.env.GUEST_POST_TIME ?? "12:00", // HH:MM по Москве
   GUEST_POST_HOURS: process.env.GUEST_POST_HOURS ?? "12:00–02:00",
+  // Пятница и суббота — работаем дольше.
+  GUEST_POST_HOURS_WEEKEND: process.env.GUEST_POST_HOURS_WEEKEND ?? "12:00–03:00",
 };
