@@ -1702,13 +1702,36 @@ async function fetchRecentZReports(): Promise<ZReport[]> {
     .sort((x, y) => x.at - y.at);
 }
 
-/** Сколько наличных в кассе сейчас: последний Z-отчёт каждой кассы (открытая смена — текущий итог). */
-export async function fetchCashInRegister(): Promise<{ total: number; terminals: { terminal: string; amount: number }[] }> {
+/**
+ * Сколько наличных в кассе сейчас: по последнему Z-отчёту каждой кассы.
+ * Раньше брали totalCashInRegister — он не равен остатку (23.12: показывало 89 868 ₽
+ * при 193 тыс. на начало, у ФР 2 — 0). Теперь считаем сами:
+ * на начало + наличные продажи + внесения − возвраты − изъятия − инкассация.
+ * В details кладём все составляющие, чтобы сверить с Quick Resto.
+ */
+export async function fetchCashInRegister(): Promise<{ total: number; terminals: Record<string, unknown>[] }> {
   const reports = await fetchRecentZReports();
   const last = new Map<string, ZReport>();
   for (const r of reports) last.set(r.terminal, r);
-  const terminals = [...last.values()].map((r) => ({ terminal: r.terminal, amount: r.inRegister }));
-  return { total: terminals.reduce((a, t) => a + t.amount, 0), terminals };
+  const round = (n: number) => Math.round(n * 100) / 100;
+  const terminals = [...last.values()].map((r) => {
+    const amount = round(r.open + r.cashSales + r.cashIn - r.returns - r.cashOut - r.encashment);
+    return {
+      terminal: r.terminal,
+      amount,
+      shift: r.shift,
+      at: new Date(r.at).toISOString(),
+      open: r.open,
+      sales: r.cashSales,
+      cashIn: r.cashIn,
+      returns: r.returns,
+      cashOut: r.cashOut,
+      encashment: r.encashment,
+      close: r.close,
+      qrInRegister: r.inRegister,
+    };
+  });
+  return { total: round(terminals.reduce((a, t) => a + (t.amount as number), 0)), terminals };
 }
 
 /** Каждые 5 минут кладёт остаток кассы в таблицу cash_in_register — оттуда его показывает мини-апп. */
