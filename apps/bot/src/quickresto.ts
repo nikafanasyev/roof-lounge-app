@@ -1668,8 +1668,13 @@ export interface ZReport {
 const ZREPORT_PATH = "/platform/data/front.zreport/select";
 const zPath = (start: number, count: number) => `${ZREPORT_PATH}?start=${start}&count=${count}&businessDayOffsetInMs=43200000&timeZone=-180`;
 
-/** Свежие Z-отчёты (список отдаётся от старых к новым — находим конец бинарным поиском и берём последнюю страницу). */
+/**
+ * Свежие Z-отчёты. Порядок списка у Quick Resto не гарантирован: 23.12.2026 «последняя
+ * страница» оказалась отчётами 2023–2024 годов (касса показывала остаток с февраля 2024).
+ * Поэтому берём и первую, и последнюю страницу, склеиваем и сортируем по времени сами.
+ */
 async function fetchRecentZReports(): Promise<ZReport[]> {
+  const PAGE = 150;
   const exists = async (i: number) => ((await qrFetchJson<{ ds?: unknown[] }>(zPath(i, 1))).ds ?? []).length > 0;
   let hi = 256;
   while (await exists(hi)) hi *= 2;
@@ -1680,9 +1685,11 @@ async function fetchRecentZReports(): Promise<ZReport[]> {
     else hi = mid;
   }
   const total = lo + 1;
-  const start = Math.max(0, total - 150);
-  const data = await qrFetchJson<{ ds?: ZReportRaw[] }>(zPath(start, 150));
-  return (data.ds ?? [])
+  const starts = [...new Set([0, Math.max(0, total - PAGE)])];
+  const pages = await Promise.all(starts.map((st) => qrFetchJson<{ ds?: ZReportRaw[] }>(zPath(st, PAGE))));
+  const seen = new Set<string>();
+  return pages
+    .flatMap((data) => data.ds ?? [])
     .map((r) => r.object)
     .filter((o): o is NonNullable<ZReportRaw["object"]> => Boolean(o))
     .map((o) => ({
@@ -1699,6 +1706,12 @@ async function fetchRecentZReports(): Promise<ZReport[]> {
       cashIn: Number(o.totalCashIn ?? 0),
       encashment: Number(o.closingEncashment ?? 0),
     }))
+    .filter((r) => {
+      const k = `${r.terminal}|${r.shift}|${r.at}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    })
     .sort((x, y) => x.at - y.at);
 }
 
@@ -1713,6 +1726,9 @@ export async function fetchCashInRegister(): Promise<{ total: number; terminals:
   const reports = await fetchRecentZReports();
   const last = new Map<string, ZReport>();
   for (const r of reports) last.set(r.terminal, r);
+  // Кассы без отчётов за последние 30 дней не считаем (старые/тестовые ФР).
+  const fresh = Date.now() - 30 * 86400_000;
+  for (const [k, r] of last) if (r.at < fresh) last.delete(k);
   const round = (n: number) => Math.round(n * 100) / 100;
   const terminals = [...last.values()].map((r) => {
     const amount = round(r.open + r.cashSales + r.cashIn - r.returns - r.cashOut - r.encashment);
