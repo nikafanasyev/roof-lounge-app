@@ -82,7 +82,7 @@ import {
   type WeekBlock,
 } from "./seed";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
-import { getTelegramUser, isCurrentUserManager, isGuestTestAccount, setDbManager } from "@/lib/telegram";
+import { getTelegramUser, isCurrentUserManager, isGuestTestAccount, isTelegramWebView, setDbManager, waitForTelegramUser } from "@/lib/telegram";
 import { computeShiftSalary, DEFAULT_SALARY_MODEL } from "@/lib/payroll";
 import { hamming } from "@/lib/photoGuard";
 import { computeLateFine } from "@/lib/lateness";
@@ -334,6 +334,7 @@ export async function initData(): Promise<void> {
   if (!isSupabaseConfigured || !supabase || syncInitialized) return;
   syncInitialized = true;
   dataSyncStatusStore.set("loading");
+  await waitForTelegramUser();
   let guestOnly = window.location.pathname.startsWith("/table/") || isGuestTestAccount();
   if (!guestOnly) {
     guestOnly = !(await isStaffTelegramUser());
@@ -424,6 +425,8 @@ export async function initData(): Promise<void> {
  */
 async function ensureCurrentStaff() {
   const tgUser = getTelegramUser();
+  // Внутри Telegram без данных пользователя — не подставляем демо-аккаунт.
+  if (!tgUser && isTelegramWebView()) throw new Error("Telegram user is not available");
   const telegramId = tgUser?.id ?? DEMO_STAFF_TELEGRAM_ID;
   const fallbackName = tgUser ? `${tgUser.first_name}${tgUser.last_name ? ` ${tgUser.last_name}` : ""}`.trim() : DEMO_STAFF_NAME;
 
@@ -448,7 +451,10 @@ async function ensureCurrentStaff() {
     .select("id, name, work_role, position, salary_model, photo_url, phone, email, medical_book_number, medical_book_expiry, hired_at")
     .eq("telegram_id", lookupTelegramId)
     .single();
-  if (selectError || !row) return logSyncError("ensureCurrentStaff:select", selectError);
+  if (selectError || !row) {
+    logSyncError("ensureCurrentStaff:select", selectError);
+    throw selectError ?? new Error("staff row not found");
+  }
 
   staffNameById.set(row.id, row.name ?? fallbackName);
   staffProfileStore.update((prev) => ({

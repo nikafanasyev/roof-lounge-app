@@ -34,7 +34,7 @@ import TechTasks from "@/screens/manager/TechTasks";
 import TableGuestScreen from "@/screens/guest/TableGuestScreen";
 import { isCurrentUserManager, isGuestTestAccount, isInsideTelegramClient, isOwner } from "@/lib/telegram";
 import ManagersAdmin from "@/screens/manager/ManagersAdmin";
-import { appModeStore, dataSyncStatusStore, flavorProposalsStore, listPendingFlavorProposals } from "@/data/repo";
+import { appModeStore, dataSyncStatusStore, flavorProposalsStore, listPendingFlavorProposals, staffProfileStore } from "@/data/repo";
 import { useStore } from "@/data/useStore";
 
 // Единый кабинет "Сотрудник" (мастер + официант в одном лице — так это
@@ -221,6 +221,7 @@ function RoleShell() {
   const appMode = useStore(appModeStore);
   const isGuestScreen = location.pathname.startsWith("/table/") || isGuestTestAccount() || appMode === "guest";
   const syncStatus = useStore(dataSyncStatusStore);
+  const myProfile = useStore(staffProfileStore);
 
   // Меню само закрывается при переходе на другой экран (в т.ч. кнопкой
   // "назад" в Telegram) — чтобы не оставалось открытым поверх нового экрана.
@@ -255,6 +256,19 @@ function RoleShell() {
   // попадать в кабинет "Сотрудник" даже прямой ссылкой/кнопкой "назад".
   if (restricted && location.pathname.startsWith("/employee")) {
     return <Navigate to={DEFAULT_ROUTE.manager} replace />;
+  }
+
+  // Профиль сотрудника не загрузился — не показываем кабинет с пустым/чужим профилем.
+  if (syncStatus !== "loading" && syncStatus !== "unconfigured" && !myProfile.id) {
+    return (
+      <div className="screen" style={{ textAlign: "center", paddingTop: 80 }}>
+        <div style={{ fontWeight: 700, fontSize: 17, marginBottom: 8 }}>Не удалось определить ваш аккаунт</div>
+        <div className="muted" style={{ fontSize: 14, marginBottom: 16 }}>Проверьте интернет и откройте приложение ещё раз.</div>
+        <button className="btn primary" onClick={() => window.location.reload()}>
+          Обновить
+        </button>
+      </div>
+    );
   }
 
   const showEmployeeNav = (role === "employee" || !isManager) && !restricted;

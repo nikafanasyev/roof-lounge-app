@@ -19,6 +19,8 @@ interface TelegramWebApp {
     };
   };
   isVersionAtLeast?: (version: string) => boolean;
+  platform?: string;
+  initData?: string;
   requestContact?: (callback?: (shared: boolean) => void) => void;
   HapticFeedback?: {
     impactOccurred: (style: "light" | "medium" | "heavy") => void;
@@ -42,6 +44,30 @@ export function initTelegram() {
 
 export function getTelegramUser() {
   return window.Telegram?.WebApp?.initDataUnsafe?.user ?? null;
+}
+
+/**
+ * Открыто внутри Telegram (даже если данные пользователя ещё не пришли).
+ * Вне Telegram SDK тоже загружен, но platform = "unknown" и initData пустая.
+ */
+export function isTelegramWebView(): boolean {
+  const w = window.Telegram?.WebApp;
+  if (!w) return false;
+  return (!!w.platform && w.platform !== "unknown") || !!w.initData;
+}
+
+/**
+ * Ждём данные пользователя Telegram (до timeoutMs). Раньше, если они приходили с
+ * задержкой, приложение считало это «браузером разработчика» и на несколько секунд
+ * показывало демо-профиль «Никита Афанасьев» с переключателем руководителя
+ * (фидбек Никиты 14.12.2026: Даня видел чужой аккаунт).
+ */
+export async function waitForTelegramUser(timeoutMs = 3000): Promise<void> {
+  if (getTelegramUser() || !isTelegramWebView()) return;
+  const started = Date.now();
+  while (!getTelegramUser() && Date.now() - started < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
 }
 
 export function haptic(style: "light" | "medium" | "heavy" = "light") {
@@ -76,7 +102,7 @@ export function setDbManager(value: boolean) {
  */
 export function isOwner(): boolean {
   const tgUser = getTelegramUser();
-  if (!tgUser) return true;
+  if (!tgUser) return !isTelegramWebView();
   return MANAGER_TELEGRAM_IDS.has(String(tgUser.id));
 }
 
@@ -84,7 +110,7 @@ export function isCurrentUserManager(): boolean {
   const tgUser = getTelegramUser();
   // Вне Telegram (разработка, прямая ссылка в браузере без initData) — считаем
   // руководителем, чтобы не мешать тестировать оба экрана.
-  if (!tgUser) return true;
+  if (!tgUser) return !isTelegramWebView();
   return MANAGER_TELEGRAM_IDS.has(String(tgUser.id)) || dbManager;
 }
 
