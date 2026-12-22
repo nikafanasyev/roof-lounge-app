@@ -1943,17 +1943,29 @@ export async function fineUndoneTechTasks(supabase: SupabaseClient, mondayIso: s
       const { data: existing } = await supabase.from("adjustments").select("id").eq("staff_id", staffId).like("reason", `%${tag}%`).limit(1);
       if (existing?.length) continue;
       const [, mm, dd] = day.split("-");
-      const { error } = await supabase.from("adjustments").insert({
-        staff_id: staffId,
-        type: "fine",
-        amount: TECH_FINE,
-        reason: `Не выполнена тех. задача за неделю: «${t.title}» (${dd}.${mm}) ${tag}`,
-        date: day,
-      });
+      // Не штраф сразу, а предложение: руководитель применяет или отклоняет в «Штрафах»
+      // (фидбек Никиты 14.12.2026). kind уникален для задачи и дня — несколько задач в день не конфликтуют.
+      const { data: inserted, error } = await supabase
+        .from("late_proposals")
+        .upsert(
+          {
+            staff_id: staffId,
+            date: day,
+            kind: `tech:${t.id}`,
+            role: workRole ?? String(t.role),
+            arrived_at: new Date().toISOString(),
+            amount: TECH_FINE,
+            reason: `Не выполнена тех. задача за неделю: «${t.title}» (${dd}.${mm}) ${tag}`,
+            status: "pending",
+          },
+          { onConflict: "staff_id,date,kind", ignoreDuplicates: true },
+        )
+        .select("id");
       if (error) {
-        console.error("Тех. задачи: не удалось записать штраф:", error.message);
+        console.error("Тех. задачи: не удалось записать предложение штрафа:", error.message);
         continue;
       }
+      if (!inserted?.length) continue; // уже предлагали
       lines.push(`• ${await fetchStaffName(supabase, staffId)} — «${t.title}» (${dd}.${mm}): ${TECH_FINE} ₽`);
     }
   }
@@ -1979,7 +1991,7 @@ export function scheduleWeeklyTechFines(send: (text: string) => Promise<unknown>
         const [, m2, d2] = addDaysIso(lastMonday, 6).split("-");
         await send(
           lines.length
-            ? `🧽 Невыполненные тех. задачи за ${d1}.${m1}–${d2}.${m2} — штрафы начислены автоматически:\n${lines.join("\n")}\n\nОтменить ошибочный штраф: «Руководитель» → «Штрафы» → удалить с причиной.`
+            ? `🧽 Невыполненные тех. задачи за ${d1}.${m1}–${d2}.${m2} — предложены штрафы:\n${lines.join("\n")}\n\nПрименить или отклонить: «Руководитель» → «Штрафы» → «Предложены штрафы».`
             : `🧽 Тех. задачи за ${d1}.${m1}–${d2}.${m2}: всё выполнено, штрафов нет.`,
         );
       } catch (err) {
