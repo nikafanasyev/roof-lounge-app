@@ -57,14 +57,8 @@ export default function SalaryPeriodDetail() {
           <span className="muted">Итого на руки с округлением</span>
           <span style={{ fontWeight: 700 }}>{money(overview.roundedTotal)}</span>
         </div>
-        {overview.cashTotal > 0 && (
-          <div className="card-row" style={{ marginTop: 6 }}>
-            <span className="muted">из них аванс наличкой (без НДФЛ)</span>
-            <span>{money(overview.cashTotal)}</span>
-          </div>
-        )}
         <div className="card-row" style={{ marginTop: 6 }}>
-          <span className="muted">НДФЛ (13% от итого ≈ 15% от округлённой суммы{overview.cashTotal > 0 ? " без налички" : ""})</span>
+          <span className="muted">НДФЛ (13% от итого ≈ 15% от округлённой суммы)</span>
           <span>{money(overview.ndfl)}</span>
         </div>
         <div className="card-row" style={{ marginTop: 6, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
