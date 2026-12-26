@@ -234,13 +234,19 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
 
   const totalRef = new Map<string, string>();
   const totalCells: string[] = [];
+  const sectionRows: number[] = [];
+  const personRows: number[] = [];
+  const fineRows: number[] = [];
   for (const section of ["зал", "кухня"] as const) {
     const list = people.filter((p) => p.section === section);
     if (!list.length) continue;
-    ws.addRow([section]).font = { bold: true, italic: true };
+    const secRow = ws.addRow([section === "зал" ? "Зал" : "Кухня и клининг"]);
+    secRow.font = { bold: true, italic: true };
+    sectionRows.push(secRow.number);
     for (const p of list) {
       const row = ws.addRow([p.name, ...days.map((d) => (p.byDay[d] ? Math.round(p.byDay[d]) : null))]);
       const r = row.number;
+      personRows.push(r);
       row.getCell(C.adv).value = p.advances || null;
       row.getCell(C.fine).value = p.fines || null;
       row.getCell(C.bonus).value = p.bonuses || null;
@@ -318,11 +324,78 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   fh.font = { bold: true };
   for (const p of people.filter((x) => x.fines > 0)) {
     const row = ws.addRow([p.name, ...days.map((d) => p.finesByDay[d] || null)]);
+    fineRows.push(row.number);
     row.getCell(C.total).value = { formula: `SUM(${dayRange(row.number)})`, result: p.fines };
     for (let c = C.day0; c <= C.total; c++) row.getCell(c).numFmt = money;
   }
-  ws.views = [{ state: "frozen", xSplit: 1, ySplit: 0 }];
+  // --- Оформление: сетка, шапки, выходные, итоги (как обычная таблица Excel) ---
   whiteSheet(ws, C.carry);
+  const thin = { style: "thin" as const, color: { argb: "FFBFBFBF" } };
+  const medium = { style: "medium" as const, color: { argb: "FF7F7F7F" } };
+  const GRID = { top: thin, left: thin, bottom: thin, right: thin };
+  const HEAD = "FFE7E6E6";
+  const SECTION = "FFDDEBF7";
+  const WEEKEND = "FFFFF2CC";
+  const TOTAL = "FFE2EFDA";
+  const KASSA = "FFFCE4D6";
+  const isWeekend = days.map((d) => [0, 6].includes(new Date(`${d}T12:00:00Z`).getUTCDay()));
+  const fill = (cell: ExcelJS.Cell, argb: string) => (cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb } });
+  const styleRow = (r: number, from: number, to: number, opts: { fill?: string; bold?: boolean; center?: boolean; weekend?: boolean; topMedium?: boolean } = {}) => {
+    const row = ws.getRow(r);
+    for (let c = from; c <= to; c++) {
+      const cell = row.getCell(c);
+      cell.border = opts.topMedium ? { ...GRID, top: medium } : GRID;
+      const dayIdx = c - C.day0;
+      if (opts.fill) fill(cell, opts.fill);
+      else if (opts.weekend && dayIdx >= 0 && dayIdx < n && isWeekend[dayIdx]) fill(cell, WEEKEND);
+      if (opts.bold) cell.font = { ...(cell.font ?? {}), bold: true };
+      cell.alignment = { vertical: "middle", horizontal: opts.center ? "center" : c === 1 ? "left" : "right" };
+    }
+    row.height = 18;
+  };
+
+  ws.mergeCells(title.number, 1, title.number, C.carry);
+  ws.getRow(title.number).height = 24;
+  styleRow(kassa.number, 1, C.total, { fill: KASSA, bold: true });
+  styleRow(dnum.number, 1, C.carry, { fill: HEAD, bold: true, center: true });
+  styleRow(wd.number, 1, C.carry, { fill: HEAD, center: true });
+  styleRow(head.number, 1, C.carry, { fill: HEAD, bold: true, center: true });
+  for (let i = 0; i < n; i++) if (isWeekend[i]) [dnum, wd].forEach((r) => (r.getCell(C.day0 + i).font = { bold: true, color: { argb: "FFC00000" } }));
+  for (const r of sectionRows) {
+    styleRow(r, 1, C.carry, { fill: SECTION, bold: true });
+    ws.getRow(r).getCell(1).font = { bold: true, italic: true, color: { argb: "FF1F4E78" } };
+  }
+  for (const r of personRows) {
+    styleRow(r, 1, C.carry, { weekend: true });
+    fill(ws.getRow(r).getCell(C.total), TOTAL);
+  }
+  styleRow(itog.number, 1, C.carry, { fill: TOTAL, bold: true, topMedium: true });
+  ws.mergeCells(itog.number, 1, itog.number, C.total - 1);
+  ws.getRow(itog.number).getCell(1).value = "ИТОГО к выдаче";
+  ws.getRow(itog.number).getCell(1).alignment = { horizontal: "right", vertical: "middle" };
+
+  // Табель на выдачу
+  ws.getRow(th.number).getCell(2).value = "К ВЫДАЧЕ";
+  styleRow(th.number, 1, 4, { fill: HEAD, bold: true, center: true });
+  for (let r = first; r <= last; r++) {
+    styleRow(r, 1, 4);
+    ws.getRow(r).getCell(6).font = { italic: true, color: { argb: "FF7F7F7F" } };
+  }
+  styleRow(sumRow.number, 1, 4, { fill: TOTAL, bold: true, topMedium: true });
+  styleRow(ndflRow.number, 1, 4, { bold: true });
+  styleRow(allRow.number, 1, 4, { fill: TOTAL, bold: true });
+
+  // Штрафы
+  styleRow(fh.number, 1, C.total, { fill: HEAD, bold: true, center: true });
+  for (const r of fineRows) {
+    styleRow(r, 1, C.total, { weekend: true });
+    ws.getRow(r).getCell(C.total).font = { bold: true, color: { argb: "FFC00000" } };
+  }
+
+  ws.getColumn(1).width = 24;
+  ws.getColumn(C.total).width = 12;
+  ws.views = [{ state: "frozen", xSplit: 1, ySplit: head.number }];
+  ws.pageSetup = { orientation: "landscape", fitToPage: true, fitToWidth: 1, fitToHeight: 0 };
 }
 
 const MONTHS_RU = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
