@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
+import Sheet from "@/components/Sheet";
 import { useStore } from "@/data/useStore";
 import {
+  addPayout,
   computeNdflOnTop,
   loadPayoutPlans,
   newPayoutExtraId,
@@ -37,11 +39,15 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
   useStore(payoutsStore);
   const settings = useStore(venueSettingsStore);
   const plan = payoutPlanFor(period.start);
-  // К выдаче — с переносом и округлением до 100 ₽ вниз; выданное из кассы
-  // (например, расчёт уволенного) в табель плательщиков не идёт.
+  // Начислено — с переносом и округлением до 100 ₽ вниз. Аванс наличкой из кассы —
+  // отдельным столбцом (без НДФЛ), белая ЗП (банк) — в «Выдано» (фидбек 26.12.2026).
   const staff = staffAll
     .map((s) => ({ ...s, st: staffSettlement(s.staffId, period, s.net) }))
-    .filter((s) => s.st.payable > 0 || s.st.paid > 0 || plan.assign[s.staffId]);
+    .filter((s) => s.st.payable > 0 || s.st.paid > 0 || s.st.cash > 0 || plan.assign[s.staffId]);
+  const [cashOpen, setCashOpen] = useState(false);
+  const [cashStaff, setCashStaff] = useState("");
+  const [cashAmount, setCashAmount] = useState("");
+  const [cashNote, setCashNote] = useState("");
   const [adding, setAdding] = useState(false);
   const [exPayer, setExPayer] = useState(settings.payers[0] ?? "");
   const [exLabel, setExLabel] = useState("");
@@ -61,30 +67,33 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
 
   const payers = Array.from(new Set([...settings.payers, ...Object.values(plan.assign), ...plan.extras.map((e) => e.payer)])).filter(Boolean);
 
-  type Col = { due: number; paid: number; who: string[]; items: { label: string; amount: number; done: boolean }[] };
+  type Col = { due: number; cash: number; paid: number; who: string[]; items: { label: string; amount: number; cash: number; done: boolean }[] };
   const cols = new Map<string, Col>();
   const col = (p: string) => {
-    if (!cols.has(p)) cols.set(p, { due: 0, paid: 0, who: [], items: [] });
+    if (!cols.has(p)) cols.set(p, { due: 0, cash: 0, paid: 0, who: [], items: [] });
     return cols.get(p)!;
   };
   for (const p of payers) col(p);
   for (const s of staff) {
     const payer = plan.assign[s.staffId] || UNASSIGNED;
     const c = col(payer);
+    const cash = Math.min(s.st.cash, s.st.payable);
     c.due += s.st.payable;
-    c.paid += Math.min(s.st.paid, s.st.payable);
+    c.cash += cash;
+    c.paid += Math.min(s.st.paid + s.st.white, s.st.payable - cash);
     c.who.push(s.name.split(" ")[0]);
-    c.items.push({ label: s.name, amount: s.st.payable, done: s.st.payable > 0 && s.st.remaining === 0 });
+    c.items.push({ label: s.name, amount: s.st.payable, cash, done: s.st.payable > 0 && s.st.remaining === 0 });
   }
   for (const e of plan.extras) {
     const c = col(e.payer);
     c.due += e.amount;
     if (e.paid) c.paid += e.amount;
     c.who.push(`${e.label} (${e.amount > 0 ? "+" : "−"}${money(Math.abs(e.amount))})`);
-    c.items.push({ label: e.label, amount: e.amount, done: !!e.paid });
+    c.items.push({ label: e.label, amount: e.amount, cash: 0, done: !!e.paid });
   }
   const rows = Array.from(cols.entries()).filter(([p, c]) => p !== UNASSIGNED || c.due !== 0 || c.who.length);
-  const tot = rows.reduce((a, [, c]) => ({ due: a.due + c.due, paid: a.paid + c.paid }), { due: 0, paid: 0 });
+  const tot = rows.reduce((a, [, c]) => ({ due: a.due + c.due, cash: a.cash + c.cash, paid: a.paid + c.paid }), { due: 0, cash: 0, paid: 0 });
+  const ndfl = computeNdflOnTop(tot.due - tot.cash);
   const prevPlan = payoutPlanFor(previousPayrollPeriodStart(period.start));
   const hasAssign = Object.keys(plan.assign).length > 0;
 
@@ -94,8 +103,10 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
     const blocks = rows
       .filter(([p, c]) => p !== UNASSIGNED && c.items.length > 0)
       .map(([p, c]) => {
-        const lines = c.items.map((it) => `• ${it.label} — ${it.amount < 0 ? "−" : ""}${money(Math.abs(it.amount))}${it.done ? " ✅" : ""}`);
-        const rest = c.due - c.paid;
+        const lines = c.items.map(
+          (it) => `• ${it.label} — ${it.amount < 0 ? "−" : ""}${money(Math.abs(it.amount))}${it.cash ? ` (из них нал из кассы ${money(it.cash)})` : ""}${it.done ? " ✅" : ""}`,
+        );
+        const rest = c.due - c.cash - c.paid;
         const tail = c.paid > 0 ? (rest > 0 ? ` (выдано ${money(c.paid)}, осталось ${money(rest)})` : " (всё выдано)") : "";
         return `${p} — ${money(c.due)}${tail}\n${lines.join("\n")}`;
       });
@@ -141,7 +152,8 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
           <thead>
             <tr>
               <th style={{ ...head, textAlign: "left" }}>Кто платит</th>
-              <th style={head}>К выдаче</th>
+              <th style={head}>Начислено</th>
+              <th style={head}>Аванс нал</th>
               <th style={head}>Выдано</th>
               <th style={head}>Остаток</th>
             </tr>
@@ -154,22 +166,32 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
                   <div className="muted" style={{ fontSize: 12 }}>{c.who.join(", ") || "—"}</div>
                 </td>
                 <td style={cell}>{money(c.due)}</td>
+                <td style={cell}>{c.cash ? money(c.cash) : "—"}</td>
                 <td style={cell}>{money(c.paid)}</td>
-                <td style={{ ...cell, color: c.due - c.paid > 0 ? "var(--danger)" : undefined }}>{money(c.due - c.paid)}</td>
+                <td style={{ ...cell, color: c.due - c.cash - c.paid > 0 ? "var(--danger)" : undefined }}>{money(c.due - c.cash - c.paid)}</td>
               </tr>
             ))}
-            {[
-              { label: "На руки", due: tot.due, paid: tot.paid },
-              { label: "НДФЛ", due: computeNdflOnTop(tot.due), paid: computeNdflOnTop(tot.paid) },
-              { label: "Итого", due: tot.due + computeNdflOnTop(tot.due), paid: tot.paid + computeNdflOnTop(tot.paid) },
-            ].map((r, i) => (
-              <tr key={r.label} style={{ borderTop: i === 0 ? "2px solid var(--border)" : "1px solid var(--border)", fontWeight: 700 }}>
-                <td style={{ ...cell, textAlign: "left" }}>{r.label}</td>
-                <td style={cell}>{money(r.due)}</td>
-                <td style={cell}>{money(r.paid)}</td>
-                <td style={cell}>{money(r.due - r.paid)}</td>
-              </tr>
-            ))}
+            <tr style={{ borderTop: "2px solid var(--border)", fontWeight: 700 }}>
+              <td style={{ ...cell, textAlign: "left" }}>На руки</td>
+              <td style={cell}>{money(tot.due)}</td>
+              <td style={cell}>{tot.cash ? money(tot.cash) : "—"}</td>
+              <td style={cell}>{money(tot.paid)}</td>
+              <td style={cell}>{money(tot.due - tot.cash - tot.paid)}</td>
+            </tr>
+            <tr style={{ borderTop: "1px solid var(--border)", fontWeight: 700 }}>
+              <td style={{ ...cell, textAlign: "left" }}>НДФЛ <span className="muted" style={{ fontWeight: 400, fontSize: 12 }}>без налички</span></td>
+              <td style={cell}>{money(ndfl)}</td>
+              <td style={cell} />
+              <td style={cell} />
+              <td style={cell} />
+            </tr>
+            <tr style={{ borderTop: "1px solid var(--border)", fontWeight: 700 }}>
+              <td style={{ ...cell, textAlign: "left" }}>Итого</td>
+              <td style={cell}>{money(tot.due + ndfl)}</td>
+              <td style={cell} />
+              <td style={cell} />
+              <td style={cell} />
+            </tr>
           </tbody>
         </table>
       </div>
@@ -184,6 +206,14 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
         <div key={s.staffId} className="card-row" style={{ borderTop: "1px solid var(--border)", padding: "6px 0", gap: 8 }}>
           <span style={{ flex: 1 }}>
             {s.name} <span className="muted" style={{ fontSize: 13 }}>· {money(s.st.payable)}</span>
+            {(s.st.cash > 0 || s.st.white > 0) && (
+              <div className="muted" style={{ fontSize: 12 }}>
+                {s.st.cash > 0 ? `аванс нал ${money(s.st.cash)}` : ""}
+                {s.st.cash > 0 && s.st.white > 0 ? " · " : ""}
+                {s.st.white > 0 ? `белая ЗП ${money(s.st.white)} (банк)` : ""}
+                {` · к выдаче ${money(s.st.remaining)}`}
+              </div>
+            )}
             {(s.st.carryIn > 0 || s.st.carryOut > 0 || s.st.carryPending > 0) && (
               <div className="muted" style={{ fontSize: 12 }}>
                 {s.st.carryIn > 0 ? `+${money(s.st.carryIn)} перенос с прошлой выплаты` : ""}
@@ -286,13 +316,69 @@ export function PayoutPlanCard({ period, staff: staffAll }: { period: PayrollPer
           + Строка (остаток, замены, удержание)
         </button>
       )}
+      <button
+        className="btn primary"
+        style={{ marginTop: 14, padding: "14px 16px", fontSize: 16 }}
+        onClick={() => {
+          const first = staff.find((x) => x.st.remaining > 0) ?? staff[0];
+          setCashStaff(first?.staffId ?? "");
+          setCashAmount(first ? String(first.st.remaining) : "");
+          setCashNote("");
+          setCashOpen(true);
+        }}
+      >
+        💵 Выдать наличку из кассы
+      </button>
+      {cashOpen && (
+        <Sheet onClose={() => setCashOpen(false)}>
+          <h2 style={{ marginTop: 0, textTransform: "none", color: "var(--ink)", fontSize: 18 }}>Выдать наличку из кассы</h2>
+          <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+            Запишется аванс наличкой за {period.label}: уменьшит «к выдаче», НДФЛ на него не считается.
+          </div>
+          <div className="eyebrow">Кому</div>
+          <select
+            value={cashStaff}
+            onChange={(e) => {
+              setCashStaff(e.target.value);
+              const st = staff.find((x) => x.staffId === e.target.value)?.st;
+              if (st) setCashAmount(String(st.remaining));
+            }}
+            style={{ marginBottom: 10 }}
+          >
+            {staff.map((x) => (
+              <option key={x.staffId} value={x.staffId}>
+                {x.name} — к выдаче {money(x.st.remaining)}
+              </option>
+            ))}
+          </select>
+          <div className="eyebrow">Сумма, ₽</div>
+          <input type="number" inputMode="numeric" value={cashAmount} onChange={(e) => setCashAmount(e.target.value)} style={{ marginBottom: 10 }} />
+          <div className="eyebrow">Комментарий (необязательно)</div>
+          <input type="text" value={cashNote} onChange={(e) => setCashNote(e.target.value)} placeholder="Аванс наличка" style={{ marginBottom: 14 }} />
+          <div className="btn-row">
+            <button className="btn secondary" onClick={() => setCashOpen(false)}>
+              Отмена
+            </button>
+            <button
+              className="btn primary"
+              disabled={!cashStaff || !(Number(cashAmount) > 0)}
+              onClick={() => {
+                addPayout(cashStaff, Math.round(Number(cashAmount)), new Date().toISOString().slice(0, 10), cashNote.trim() || "Аванс наличка из кассы", "advance", true, period.start);
+                setCashOpen(false);
+              }}
+            >
+              Выдать {Number(cashAmount) > 0 ? money(Number(cashAmount)) : ""}
+            </button>
+          </div>
+        </Sheet>
+      )}
       {saveError && (
         <div style={{ color: "var(--danger)", fontSize: 13, marginTop: 8 }}>
           Не сохранилось — нужно выполнить SQL 0046 (таблица payout_plans).
         </div>
       )}
       <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>
-        Суммы округлены до 100 ₽ вниз, остаток переносится на следующую выплату. Кнопка «Выдано» записывает выплату сотруднику (видна в его карточке) и фиксирует перенос. «Выдано» в таблице — записанные выплаты и отмеченные галочкой доп. строки. Выданное из кассы в табель не входит. Список плательщиков — в Настройках.
+        Суммы округлены до 100 ₽ вниз, остаток переносится на следующую выплату. «Аванс нал» — выдано из кассы, НДФЛ на него не считается; белая ЗП (банк) входит в «Выдано». Кнопка «Выдано» записывает выплату сотруднику (видна в его карточке) и фиксирует перенос. «Выдано» в таблице — записанные выплаты и отмеченные галочкой доп. строки. Выданное из кассы в табель не входит. Список плательщиков — в Настройках.
       </div>
     </div>
   );

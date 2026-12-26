@@ -12,11 +12,14 @@ import {
   listFixedAccrualsForStaff,
   listShiftPayrollForStaff,
   listStaffDirectory,
+  listPayoutsForStaff,
+  payoutsStore,
   shiftPayrollStore,
   staffDirectoryStore,
 } from "@/data/repo";
 import { exportSalaryWorkbook } from "@/lib/salaryExport";
 import { SendReportButton } from "@/components/SendReportButton";
+import { FinesList } from "@/components/FinesList";
 import { ROLE_LABELS, WORK_ROLES, ROLE_COLORS, POSITION_SUGGESTIONS } from "@/lib/roles";
 import type { WorkRole } from "@/types";
 
@@ -41,6 +44,10 @@ type SortOrder = "desc" | "asc";
  */
 function StaffSalaryCard({ overview, order }: { overview: ReturnType<typeof computeSalaryOverview>["staff"][number]; order: SortOrder }) {
   const periods = useMemo(() => groupShiftsByPayrollPeriod(overview.shifts, order), [overview.shifts, order]);
+  useStore(payoutsStore);
+  const [showFines, setShowFines] = useState(false);
+  // Выданные авансы (в т.ч. наличкой из кассы) — видны в карточке (фидбек 26.12.2026).
+  const advances = listPayoutsForStaff(overview.staffId).filter((p) => p.kind === "advance").slice(0, 10);
 
   return (
     <div className="card">
@@ -112,12 +119,36 @@ function StaffSalaryCard({ overview, order }: { overview: ReturnType<typeof comp
         </>
       )}
 
+      {advances.length > 0 && (
+        <>
+          <div className="muted" style={{ fontSize: 12, marginBottom: 6 }}>
+            Авансы
+          </div>
+          <div style={{ marginBottom: 10 }}>
+            {advances.map((p) => (
+              <div key={p.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0", borderTop: "1px solid var(--border)" }}>
+                <span className="muted">
+                  {formatShiftDate(p.date)} · {p.fromCash ? "наличка из кассы" : "аванс"}
+                  {p.note ? ` · ${p.note}` : ""}
+                </span>
+                <span style={{ fontWeight: 600 }}>{money(p.amount)}</span>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
       {(overview.fines > 0 || overview.bonuses > 0) && (
         <div className="chip-row" style={{ margin: 0 }}>
           {overview.bonuses > 0 && <span className="chip accent">+ премии {money(overview.bonuses)}</span>}
-          {overview.fines > 0 && <span className="chip" style={{ color: "var(--danger)" }}>− штрафы {money(overview.fines)}</span>}
+          {overview.fines > 0 && (
+            <button className="chip" style={{ color: "var(--danger)", cursor: "pointer" }} onClick={() => setShowFines((v) => !v)}>
+              − штрафы {money(overview.fines)} {showFines ? "▴" : "▾"}
+            </button>
+          )}
         </div>
       )}
+      {showFines && <FinesList staffId={overview.staffId} />}
     </div>
   );
 }

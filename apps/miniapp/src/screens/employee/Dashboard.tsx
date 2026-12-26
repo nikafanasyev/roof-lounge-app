@@ -10,7 +10,8 @@ import {
   shiftPayrollStore,
 } from "@/data/repo";
 import { Link } from "react-router-dom";
-import { computeMyTipsForMonth, currentMonthKey, tipsStore } from "@/data/repo";
+import { computeMyTipsForMonth, currentMonthKey, getStaffProfile, tipsStore } from "@/data/repo";
+import { FinesList } from "@/components/FinesList";
 import PayrollPeriods from "@/components/PayrollPeriods";
 
 function money(n: number): string {
@@ -63,6 +64,7 @@ export default function Dashboard() {
   useStore(payoutsStore);
   useStore(tipsStore);
   const summary = computePayrollSummary();
+  const [showFines, setShowFines] = useState(false);
   const periods = listActivePayrollPeriodSummaries();
   const earnedThisMonth = computeEarnedThisCalendarMonth();
   const months = listShiftPayrollByMonth();
@@ -111,15 +113,22 @@ export default function Dashboard() {
           <div className="value">{money(summary.paid)}</div>
           <div className="label">Выплачено</div>
         </div>
-        <div className="stat-tile danger">
+        <button className="stat-tile danger" style={{ textAlign: "left", cursor: "pointer", font: "inherit", color: "inherit" }} onClick={() => setShowFines((v) => !v)}>
           <div className="value">{money(summary.fines)}</div>
-          <div className="label">Штрафы</div>
-        </div>
+          <div className="label">Штрафы {showFines ? "▴" : "▾"}</div>
+        </button>
         <div className="stat-tile good">
           <div className="value">{money(summary.bonuses)}</div>
           <div className="label">Премии</div>
         </div>
       </div>
+
+      {showFines && (
+        <div className="card">
+          <div className="eyebrow">Штрафы по датам</div>
+          <FinesList staffId={getStaffProfile().id} />
+        </div>
+      )}
 
       <h2>Разбивка по сменам</h2>
       {months.length === 0 && <div className="list-empty">Смен пока не было</div>}

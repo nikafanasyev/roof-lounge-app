@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useStore } from "@/data/useStore";
-import { addAdjustment, adjustmentsStore, deleteAdjustment, getActivePayrollPeriods, lateProposalsStore, listActiveStaffDirectory, listAllAdjustments, listPendingLateProposals, listStaffDirectory, resolveLateProposal, staffDirectoryStore } from "@/data/repo";
+import { addAdjustment, adjustmentHistoryFor, adjustmentHistoryStore, adjustmentsStore, deleteAdjustment, editAdjustmentAmount, getActivePayrollPeriods, lateProposalsStore, listActiveStaffDirectory, listAllAdjustments, listPendingLateProposals, listStaffDirectory, resolveLateProposal, staffDirectoryStore } from "@/data/repo";
 import type { AdjustmentType } from "@/types";
 
 function money(n: number): string {
@@ -109,6 +109,12 @@ export default function Fines() {
   // дату (см. запрос Никиты 11.11.2026).
   const [date, setDate] = useState(today);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Изменение суммы с комментарием и историей (фидбек Никиты 26.12.2026).
+  useStore(adjustmentHistoryStore);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editComment, setEditComment] = useState("");
+  const [editError, setEditError] = useState("");
   const [deleteReason, setDeleteReason] = useState("");
 
   function submit() {
@@ -292,6 +298,11 @@ export default function Fines() {
                     Удалено: {a.deletedByName ?? "?"} — {a.deleteReason}
                   </div>
                 )}
+                {adjustmentHistoryFor(a.id).map((h) => (
+                  <div key={h.id} className="muted" style={{ fontSize: 12, marginTop: 4 }}>
+                    ✏️ {new Date(h.changedAt).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" })} {h.changedByName ?? ""}: {money(h.oldAmount)} → {money(h.newAmount)} — {h.comment}
+                  </div>
+                ))}
               </div>
               <span style={{ fontWeight: 700, whiteSpace: "nowrap", flex: "none", color: a.type === "bonus" ? "var(--good)" : "var(--danger)", textDecoration: isDeleted ? "line-through" : "none" }}>
                 {a.type === "bonus" ? "+" : "−"}
@@ -299,10 +310,50 @@ export default function Fines() {
               </span>
             </div>
 
-            {!isDeleted && deletingId !== a.id && (
-              <button className="btn secondary" style={{ marginTop: 10, padding: "6px 10px", fontSize: 13 }} onClick={() => setDeletingId(a.id)}>
-                Удалить запись
-              </button>
+            {!isDeleted && deletingId !== a.id && editingId !== a.id && (
+              <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                <button
+                  className="btn secondary"
+                  style={{ padding: "6px 10px", fontSize: 13, width: "auto" }}
+                  onClick={() => {
+                    setEditingId(a.id);
+                    setEditAmount(String(a.amount));
+                    setEditComment("");
+                    setEditError("");
+                  }}
+                >
+                  Изменить сумму
+                </button>
+                <button className="btn secondary" style={{ padding: "6px 10px", fontSize: 13, width: "auto" }} onClick={() => setDeletingId(a.id)}>
+                  Удалить запись
+                </button>
+              </div>
+            )}
+
+            {!isDeleted && editingId === a.id && (
+              <div style={{ marginTop: 10 }}>
+                <div className="eyebrow">Новая сумма, ₽ (было {money(a.amount)})</div>
+                <input type="number" inputMode="numeric" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} style={{ marginBottom: 8 }} />
+                <input type="text" value={editComment} onChange={(e) => setEditComment(e.target.value)} placeholder="Причина изменения (обязательно)" style={{ marginBottom: 8 }} />
+                {editError && <div style={{ color: "var(--danger)", fontSize: 13, marginBottom: 8 }}>{editError}</div>}
+                <div className="btn-row">
+                  <button className="btn secondary" style={{ flex: 1, padding: "6px 10px", fontSize: 13 }} onClick={() => setEditingId(null)}>
+                    Отмена
+                  </button>
+                  <button
+                    className="btn primary"
+                    style={{ flex: 1, padding: "6px 10px", fontSize: 13 }}
+                    disabled={!(Number(editAmount) > 0) || Number(editAmount) === a.amount || !editComment.trim()}
+                    onClick={async () => {
+                      const ok = await editAdjustmentAmount(a.id, Math.round(Number(editAmount)), editComment);
+                      if (ok) setEditingId(null);
+                      else setEditError("Не сохранилось — нужно выполнить SQL 0049 (история изменений).");
+                    }}
+                  >
+                    Сохранить
+                  </button>
+                </div>
+              </div>
             )}
 
             {!isDeleted && deletingId === a.id && (
