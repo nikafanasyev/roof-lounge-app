@@ -25,6 +25,7 @@ import {
   listStaffDirectory,
   reassignShiftPayroll,
   removeFixedAccrual,
+  setStaffWhiteSalary,
   shiftPayrollStore,
   staffDirectoryStore,
   updateStaffProfileById,
@@ -32,6 +33,7 @@ import {
   yearsOfService,
 } from "@/data/repo";
 import PayrollPeriods from "@/components/PayrollPeriods";
+import { FinesList } from "@/components/FinesList";
 import { ROLE_LABELS, WORK_ROLES, ROLE_COLORS, POSITION_SUGGESTIONS } from "@/lib/roles";
 import type { FixedAccrualCadence, SalaryModel, SalaryModelType, WorkRole } from "@/types";
 
@@ -477,6 +479,65 @@ function AdvancesCard({ staffId }: { staffId: string }) {
 }
 
 /** Фиксированные начисления вне сменной сетки — см. запрос Никиты: "Никита 10000 (раз в 2 недели)". */
+/** Белая ЗП за период (банк) — каждый период вычитается из «к выдаче» в табеле (фидбек Андрея 26.12.2026). */
+function WhiteSalaryCard({ staffId }: { staffId: string }) {
+  const directory = useStore(staffDirectoryStore);
+  const s = directory.find((x) => x.id === staffId);
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState("");
+  const [error, setError] = useState("");
+  return (
+    <div className="card">
+      <div className="card-row">
+        <div>
+          <div className="eyebrow" style={{ margin: 0 }}>Белая ЗП за период (банк)</div>
+          <div style={{ fontWeight: 700, marginTop: 4 }}>{s?.whiteSalary ? money(s.whiteSalary) : "не задана"}</div>
+          {!!s?.whiteSalary && (
+            <div className="muted" style={{ fontSize: 12 }}>
+              Каждый период вычитается из «к выдаче»{s.whiteSalaryFrom ? ` · с периода от ${s.whiteSalaryFrom.split("-").reverse().join(".")}` : ""}
+            </div>
+          )}
+        </div>
+        {!editing && (
+          <button
+            className="btn secondary"
+            style={{ width: "auto", padding: "6px 12px", fontSize: 13 }}
+            onClick={() => {
+              setValue(s?.whiteSalary ? String(s.whiteSalary) : "");
+              setError("");
+              setEditing(true);
+            }}
+          >
+            {s?.whiteSalary ? "Изменить" : "Задать"}
+          </button>
+        )}
+      </div>
+      {editing && (
+        <div style={{ marginTop: 10 }}>
+          <input type="number" inputMode="numeric" placeholder="Сумма за период, ₽ (0 — убрать)" value={value} onChange={(e) => setValue(e.target.value)} style={{ marginBottom: 8 }} />
+          {error && <div style={{ color: "var(--danger)", fontSize: 13, marginBottom: 8 }}>{error}</div>}
+          <div className="btn-row">
+            <button className="btn secondary" onClick={() => setEditing(false)}>
+              Отмена
+            </button>
+            <button
+              className="btn primary"
+              disabled={value === "" || Number(value) < 0}
+              onClick={async () => {
+                const ok = await setStaffWhiteSalary(staffId, Math.round(Number(value)));
+                if (ok) setEditing(false);
+                else setError("Не сохранилось — нужно выполнить SQL 0050.");
+              }}
+            >
+              Сохранить
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FixedAccrualsCard({ staffId }: { staffId: string }) {
   // Раньше компонент не подписывался на fixedAccrualsStore — после
   // createFixedAccrual() стор обновлялся, но React об этом не узнавал и не
@@ -631,6 +692,7 @@ export default function StaffDetail() {
   const profile = getStaffProfileById(staffId);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [photoMsg, setPhotoMsg] = useState("");
+  const [showFines, setShowFines] = useState(false);
 
   if (!profile) {
     return (
@@ -725,15 +787,23 @@ export default function StaffDetail() {
           <div className="value">{money(summary.paid)}</div>
           <div className="label">Выплачено</div>
         </div>
-        <div className="stat-tile danger">
+        <button className="stat-tile danger" style={{ textAlign: "left", cursor: "pointer", font: "inherit", color: "inherit" }} onClick={() => setShowFines((v) => !v)}>
           <div className="value">{money(summary.fines)}</div>
-          <div className="label">Штрафы</div>
-        </div>
+          <div className="label">Штрафы {showFines ? "▴" : "▾"}</div>
+        </button>
         <div className="stat-tile good">
           <div className="value">{money(summary.bonuses)}</div>
           <div className="label">Премии</div>
         </div>
       </div>
+      {showFines && (
+        <div className="card">
+          <div className="eyebrow">Штрафы по датам</div>
+          <FinesList staffId={staffId} />
+        </div>
+      )}
+
+      <WhiteSalaryCard staffId={staffId} />
 
       <FixedAccrualsCard staffId={staffId} />
 

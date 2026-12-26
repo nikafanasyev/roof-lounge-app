@@ -380,6 +380,7 @@ export async function initData(): Promise<void> {
           loadStaffDirectory(),
           loadShiftPayroll(),
           loadAdjustments(),
+          loadAdjustmentHistory(),
           loadPayouts(),
           loadSchedule(),
           loadPayrollIssues(),
@@ -813,6 +814,8 @@ async function loadStaffDirectory() {
       role: (r.work_role as WorkRole | null) ?? undefined,
       position: (r.position as string | null) ?? undefined,
       telegramId: typeof r.telegram_id === "number" ? r.telegram_id : undefined,
+      whiteSalary: r.white_salary != null ? Number(r.white_salary) : undefined,
+      whiteSalaryFrom: r.white_salary_from ? String(r.white_salary_from).slice(0, 10) : undefined,
       archived: Boolean(r.archived),
     })),
   );
@@ -908,6 +911,84 @@ async function loadShiftPayroll() {
       role: (r.role as WorkRole | null) ?? undefined,
     })),
   );
+}
+
+// --- История изменений штрафов и премий (фидбек Никиты 26.12.2026, 0049) ---
+export interface AdjustmentChange {
+  id: string;
+  adjustmentId: string;
+  changedAt: string;
+  changedByName?: string;
+  oldAmount: number;
+  newAmount: number;
+  comment: string;
+}
+export const adjustmentHistoryStore = new Store<AdjustmentChange[]>([]);
+
+async function loadAdjustmentHistory() {
+  const { data, error } = await supabase!.from("adjustment_history").select("*").order("changed_at", { ascending: false });
+  if (error) return logSyncError("loadAdjustmentHistory", error);
+  adjustmentHistoryStore.set(
+    (data ?? []).map((r) => ({
+      id: r.id,
+      adjustmentId: r.adjustment_id,
+      changedAt: r.changed_at,
+      changedByName: r.changed_by_name ?? undefined,
+      oldAmount: Number(r.old_amount),
+      newAmount: Number(r.new_amount),
+      comment: r.comment ?? "",
+    })),
+  );
+}
+
+export function adjustmentHistoryFor(adjustmentId: string): AdjustmentChange[] {
+  return adjustmentHistoryStore.get().filter((h) => h.adjustmentId === adjustmentId);
+}
+
+/** Изменить сумму штрафа/премии с обязательным комментарием; пишется история (кто, когда, почему). */
+export async function editAdjustmentAmount(id: string, newAmount: number, comment: string): Promise<boolean> {
+  const a = adjustmentsStore.get().find((x) => x.id === id);
+  if (!a || !(newAmount > 0) || !comment.trim()) return false;
+  const change: AdjustmentChange = {
+    id: uid(),
+    adjustmentId: id,
+    changedAt: new Date().toISOString(),
+    changedByName: getStaffProfile().name,
+    oldAmount: a.amount,
+    newAmount,
+    comment: comment.trim(),
+  };
+  if (isSupabaseConfigured && supabase) {
+    const up = await supabase.from("adjustments").update({ amount: newAmount }).eq("id", id);
+    if (up.error) {
+      logSyncError("editAdjustmentAmount", up.error);
+      return false;
+    }
+    const ins = await supabase.from("adjustment_history").insert({
+      id: change.id,
+      adjustment_id: id,
+      changed_at: change.changedAt,
+      changed_by_name: change.changedByName,
+      old_amount: change.oldAmount,
+      new_amount: newAmount,
+      comment: change.comment,
+    });
+    if (ins.error) logSyncError("editAdjustmentAmount:history", ins.error);
+  }
+  adjustmentsStore.update((list) => list.map((x) => (x.id === id ? { ...x, amount: newAmount } : x)));
+  adjustmentHistoryStore.update((list) => [change, ...list]);
+  return true;
+}
+
+/** Белая ЗП сотрудника за период (банк): вычитается из «к выдаче» в табеле. */
+export async function setStaffWhiteSalary(staffId: string, amount: number): Promise<boolean> {
+  const prev = staffDirectoryStore.get().find((s) => s.id === staffId);
+  const from = prev?.whiteSalary && prev.whiteSalaryFrom ? prev.whiteSalaryFrom : getPayrollPeriodForDate(localDateIso()).start;
+  staffDirectoryStore.update((list) => list.map((s) => (s.id === staffId ? { ...s, whiteSalary: amount, whiteSalaryFrom: from } : s)));
+  if (!isSupabaseConfigured || !supabase) return true;
+  const { error } = await supabase.from("staff").update({ white_salary: amount, white_salary_from: from }).eq("id", staffId);
+  if (error) logSyncError("setStaffWhiteSalary", error);
+  return !error;
 }
 
 async function loadAdjustments() {
@@ -3250,8 +3331,9 @@ export function computeSalaryPeriodBreakdown(): SalaryPeriodTotal[] {
   return Array.from(buckets.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([key, b]) => {
-      const ndfl = computeNdflOnTop(b.net);
-      return { key, label: b.label, payoutDate: b.payoutDate, net: b.net, ndfl, gross: b.net + ndfl };
+      // НДФЛ и итого — как в детализации: с округлённой суммы без аванса наличкой.
+      const o = computeSalaryOverviewForPeriod(key);
+      return { key, label: b.label, payoutDate: b.payoutDate, net: b.net, ndfl: o.ndfl, gross: o.grossTotal };
     });
 }
 
@@ -3273,6 +3355,10 @@ export interface SalaryPeriodOverview {
   period: PayrollPeriod;
   staff: StaffSalaryPeriodOverview[];
   netTotal: number;
+  /** На руки с округлением до 100 ₽ вниз по каждому сотруднику (с переносом). */
+  roundedTotal: number;
+  /** Аванс наличкой из кассы — НДФЛ на него не считается. */
+  cashTotal: number;
   ndfl: number;
   grossTotal: number;
 }
@@ -3309,8 +3395,8 @@ export function computeSalaryOverviewForPeriod(periodStartIso: string): SalaryPe
   });
 
   const netTotal = staff.reduce((sum, r) => sum + r.netTotal, 0);
-  const ndfl = computeNdflOnTop(netTotal);
-  return { period, staff, netTotal, ndfl, grossTotal: netTotal + ndfl };
+  const totals = computePeriodTotals(period, staff);
+  return { period, staff, netTotal, roundedTotal: totals.rounded, cashTotal: totals.cash, ndfl: totals.ndfl, grossTotal: totals.gross };
 }
 
 export function computeSalaryOverview(): SalaryOverview {
@@ -3436,7 +3522,7 @@ export function computePayrollPeriodSummary(staffId: string, period: PayrollPeri
   const fixed = fixedAccrualsForPeriod(staffId, period).reduce((sum, f) => sum + f.amount, 0);
   const earned = fromShifts + bonuses - fines + fixed;
   const settlement = staffSettlement(staffId, period, earned);
-  return { period, earned, paid: settlement.paid + settlement.cash, due: settlement.remaining, settlement };
+  return { period, earned, paid: settlement.paid + settlement.cash + settlement.white, due: settlement.remaining, settlement };
 }
 
 /** "К выплате", разбитое на два актуальных периода — см. getActivePayrollPeriods. */
@@ -4240,13 +4326,22 @@ export function paidForPeriod(staffId: string, period: PayrollPeriod, fromCash =
 export interface StaffSettlement {
   net: number; // на руки за период
   carryIn: number; // перенос с прошлой выплаты
-  cash: number; // выдано из кассы
-  toPay: number; // net + carryIn − cash
-  payable: number; // toPay, округлённое до 100 ₽ вниз
+  toPay: number; // net + carryIn
+  payable: number; // toPay, округлённое до 100 ₽ вниз («начислено»)
+  cash: number; // аванс наличкой из кассы (без НДФЛ)
+  white: number; // белая ЗП за период (банк), из карточки сотрудника
   paid: number; // выдано плательщиками (выплаты и авансы, без кассы)
   carryOut: number; // уже зафиксированный перенос на следующую выплату
   carryPending: number; // перенос, который зафиксируется при выплате
-  remaining: number; // payable − paid
+  remaining: number; // payable − cash − white − paid
+}
+
+/** Белая ЗП сотрудника за период (если задана и действует с этого периода). */
+export function whiteSalaryFor(staffId: string, period: PayrollPeriod): number {
+  const s = staffDirectoryStore.get().find((x) => x.id === staffId);
+  if (!s?.whiteSalary) return 0;
+  if (s.whiteSalaryFrom && period.start < s.whiteSalaryFrom) return 0;
+  return s.whiteSalary;
 }
 
 export function staffSettlement(staffId: string, period: PayrollPeriod, net: number): StaffSettlement {
@@ -4256,10 +4351,29 @@ export function staffSettlement(staffId: string, period: PayrollPeriod, net: num
   const carryOut = sum((p) => p.kind === "carry" && p.amount > 0);
   const cash = sum((p) => p.kind !== "carry" && !!p.fromCash);
   const paid = sum((p) => p.kind !== "carry" && !p.fromCash);
-  const toPay = Math.round(net + carryIn - cash);
+  const toPay = Math.round(net + carryIn);
   const payable = Math.max(0, Math.floor(toPay / 100) * 100);
+  const white = payable > 0 ? Math.min(whiteSalaryFor(staffId, period), payable) : 0;
   const carryPending = carryOut > 0 ? 0 : Math.max(0, toPay - payable);
-  return { net, carryIn, cash, toPay, payable, paid, carryOut, carryPending, remaining: Math.max(0, payable - paid) };
+  return { net, carryIn, toPay, payable, cash, white, paid, carryOut, carryPending, remaining: Math.max(0, payable - cash - white - paid) };
+}
+
+/**
+ * Итоги периода: на руки как есть, на руки с округлением (по сотрудникам, до 100 ₽ вниз
+ * с переносом), аванс наличкой (без НДФЛ), НДФЛ с округлённой суммы без налички, итого.
+ */
+export function computePeriodTotals(period: PayrollPeriod, staff: { staffId: string; netTotal: number }[]) {
+  let net = 0;
+  let rounded = 0;
+  let cash = 0;
+  for (const s of staff) {
+    const st = staffSettlement(s.staffId, period, s.netTotal);
+    net += s.netTotal;
+    rounded += st.payable;
+    cash += Math.min(st.cash, st.payable);
+  }
+  const ndfl = computeNdflOnTop(rounded - cash);
+  return { net, rounded, cash, ndfl, gross: rounded + ndfl };
 }
 
 function nextPayrollPeriod(period: PayrollPeriod): PayrollPeriod {

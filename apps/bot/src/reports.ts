@@ -152,14 +152,14 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   for (let d = new Date(`${period.start}T12:00:00Z`); d.toISOString().slice(0, 10) <= period.end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
 
   const [staffRes, shiftsRes, adjRes, fixedRes, payRes, planRes] = await Promise.all([
-    supabase.from("staff").select("id, name").order("name"),
+    supabase.from("staff").select("id, name, white_salary, white_salary_from").order("name"),
     supabase.from("shift_payroll").select("staff_id, date, role, revenue, salary").gte("date", period.start).lte("date", period.end),
     supabase.from("adjustments").select("staff_id, type, amount, date, deleted_at").gte("date", period.start).lte("date", period.end),
     supabase.from("fixed_accruals").select("staff_id, amount, cadence, active, created_at"),
     supabase.from("payouts").select("staff_id, amount, date, kind, from_cash, period_start, deleted_at").gte("date", ymd(Number(period.start.slice(0, 4)), Number(period.start.slice(5, 7)) - 2, 1)),
     supabase.from("payout_plans").select("data").eq("period_start", period.start).maybeSingle(),
   ]);
-  const staffAll = (staffRes.data ?? []) as { id: string; name: string }[];
+  const staffAll = (staffRes.data ?? []) as { id: string; name: string; white_salary?: number | null; white_salary_from?: string | null }[];
   const shifts = (shiftsRes.data ?? []) as { staff_id: string; date: string; role: string | null; revenue: number; salary: number }[];
   const adjs = ((adjRes.data ?? []) as { staff_id: string; type: string; amount: number; date: string; deleted_at: string | null }[]).filter((a) => !a.deleted_at);
   const fixed = ((fixedRes.data ?? []) as { staff_id: string; amount: number; cadence: string; active: boolean; created_at: string | null }[]).filter(
@@ -173,7 +173,7 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   const sumBy = <T,>(list: T[], f: (x: T) => number) => list.reduce((a, x) => a + f(x), 0);
   const fixedAmount = (f: { amount: number; cadence: string }) => (f.cadence === "weekly" ? f.amount * 2 : f.cadence === "monthly" ? Math.round(f.amount / 2) : Number(f.amount));
 
-  type Person = { id: string; name: string; section: "зал" | "кухня"; byDay: Record<string, number>; fines: number; finesByDay: Record<string, number>; bonuses: number; fixed: number; advances: number; carryIn: number; paid: number };
+  type Person = { id: string; name: string; section: "зал" | "кухня"; byDay: Record<string, number>; fines: number; finesByDay: Record<string, number>; bonuses: number; fixed: number; advances: number; cash: number; white: number; carryIn: number; paid: number };
   const people: Person[] = [];
   for (const st of staffAll) {
     const sh = shifts.filter((x) => x.staff_id === st.id);
@@ -196,7 +196,9 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
       finesByDay,
       bonuses: sumBy(ad.filter((a) => a.type === "bonus"), (a) => Number(a.amount)),
       fixed: sumBy(fx, fixedAmount),
-      advances: sumBy(pay.filter((p) => p.kind === "advance"), (p) => Number(p.amount)),
+      advances: sumBy(pay.filter((p) => p.kind === "advance" && !p.from_cash), (p) => Number(p.amount)),
+      cash: sumBy(pay.filter((p) => p.kind === "advance" && p.from_cash), (p) => Number(p.amount)),
+      white: st.white_salary && (!st.white_salary_from || st.white_salary_from.slice(0, 10) <= period.start) ? Number(st.white_salary) : 0,
       carryIn: -sumBy(pay.filter((p) => p.kind === "carry" && Number(p.amount) < 0), (p) => Number(p.amount)),
       paid: sumBy(pay.filter((p) => (p.kind ?? "salary") === "salary" && !p.from_cash), (p) => Number(p.amount)),
     });
@@ -204,8 +206,8 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
 
   const ws = wb.addWorksheet("Табель");
   const n = days.length;
-  const C = { day0: 2, total: 2 + n, adv: 3 + n, fine: 4 + n, bonus: 5 + n, fixed: 6 + n, carry: 7 + n };
-  ws.columns = [{ width: 18 }, ...days.map(() => ({ width: 8 })), { width: 11 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }];
+  const C = { day0: 2, total: 2 + n, adv: 3 + n, cash: 4 + n, white: 5 + n, fine: 6 + n, bonus: 7 + n, fixed: 8 + n, carry: 9 + n };
+  ws.columns = [{ width: 18 }, ...days.map(() => ({ width: 8 })), { width: 11 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }];
   const money = "#,##0";
   const dayRange = (r: number) => `${colL(C.day0)}${r}:${colL(C.day0 + n - 1)}${r}`;
 
@@ -226,6 +228,8 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   const head = ws.addRow([""]);
   head.getCell(C.total).value = "к выдаче";
   head.getCell(C.adv).value = "авансы";
+  head.getCell(C.cash).value = "нал касса";
+  head.getCell(C.white).value = "белая ЗП";
   head.getCell(C.fine).value = "штрафы";
   head.getCell(C.bonus).value = "премии";
   head.getCell(C.fixed).value = "фикс";
@@ -237,6 +241,7 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   const sectionRows: number[] = [];
   const personRows: number[] = [];
   const fineRows: number[] = [];
+  const ndflBaseCells: string[] = []; // база НДФЛ: всё, кроме налички из кассы
   for (const section of ["зал", "кухня"] as const) {
     const list = people.filter((p) => p.section === section);
     if (!list.length) continue;
@@ -248,6 +253,8 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
       const r = row.number;
       personRows.push(r);
       row.getCell(C.adv).value = p.advances || null;
+      row.getCell(C.cash).value = p.cash || null;
+      row.getCell(C.white).value = p.white || null;
       row.getCell(C.fine).value = p.fines || null;
       row.getCell(C.bonus).value = p.bonuses || null;
       row.getCell(C.fixed).value = p.fixed || null;
@@ -255,13 +262,14 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
       const L = (c: number) => `${colL(c)}${r}`;
       const net = sumBy(Object.values(p.byDay), (v) => v) + p.bonuses + p.fixed + p.carryIn - p.fines;
       row.getCell(C.total).value = {
-        formula: `MAX(0,ROUNDDOWN(SUM(${dayRange(r)})+${L(C.bonus)}+${L(C.fixed)}+${L(C.carry)}-${L(C.fine)},-2))-${L(C.adv)}`,
-        result: Math.max(0, Math.floor(net / 100) * 100) - p.advances,
+        formula: `MAX(0,ROUNDDOWN(SUM(${dayRange(r)})+${L(C.bonus)}+${L(C.fixed)}+${L(C.carry)}-${L(C.fine)},-2))-${L(C.adv)}-${L(C.cash)}-${L(C.white)}`,
+        result: Math.max(0, Math.floor(net / 100) * 100) - p.advances - p.cash - p.white,
       };
       row.getCell(C.total).font = { bold: true };
       for (let c = C.day0; c <= C.carry; c++) row.getCell(c).numFmt = money;
       totalRef.set(p.id, L(C.total));
       totalCells.push(L(C.total));
+      ndflBaseCells.push(L(C.total), L(C.adv), L(C.white));
     }
   }
   const itog = ws.addRow([""]);
@@ -311,8 +319,13 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   for (const c of ["B", "C", "D"]) {
     const ci = c.charCodeAt(0) - 64;
     sumRow.getCell(ci).value = { formula: blocks.length ? `SUM(${c}${first}:${c}${last})` : "0", result: 0 };
-    ndflRow.getCell(ci).value = { formula: `ROUND(${c}${sumRow.number}/87*100-${c}${sumRow.number},0)`, result: 0 };
-    allRow.getCell(ci).value = { formula: `${c}${sumRow.number}+${c}${ndflRow.number}`, result: 0 };
+    // НДФЛ — только в столбце «к выдаче»: с начисленного без налички из кассы (как в приложении).
+    if (c === "B") {
+      const extrasTotal = extras.reduce((a, e) => a + Number(e.amount), 0);
+      const base = `(${[...ndflBaseCells, ...(extrasTotal ? [String(extrasTotal)] : [])].join("+") || "0"})`;
+      ndflRow.getCell(ci).value = { formula: `ROUND(${base}*13/87,0)`, result: 0 };
+    }
+    if (c === "B") allRow.getCell(ci).value = { formula: `${c}${sumRow.number}+${c}${ndflRow.number}`, result: 0 };
     [sumRow, ndflRow, allRow].forEach((r) => (r.getCell(ci).numFmt = money));
   }
   [sumRow, ndflRow, allRow].forEach((r) => (r.font = { bold: true }));
