@@ -3333,7 +3333,7 @@ export function computeSalaryPeriodBreakdown(): SalaryPeriodTotal[] {
   return Array.from(buckets.entries())
     .sort((a, b) => b[0].localeCompare(a[0]))
     .map(([key, b]) => {
-      // НДФЛ и итого — как в детализации: с округлённой суммы без аванса наличкой.
+      // НДФЛ и итого — как в детализации: с округлённой суммы без авансов.
       const o = computeSalaryOverviewForPeriod(key);
       return { key, label: b.label, payoutDate: b.payoutDate, net: b.net, ndfl: o.ndfl, gross: o.grossTotal };
     });
@@ -3359,8 +3359,8 @@ export interface SalaryPeriodOverview {
   netTotal: number;
   /** На руки с округлением до 100 ₽ вниз по каждому сотруднику (с переносом). */
   roundedTotal: number;
-  /** Аванс наличкой из кассы — НДФЛ на него не считается. */
-  cashTotal: number;
+  /** Авансы и белая ЗП — НДФЛ на них не считается. */
+  advancesTotal: number;
   ndfl: number;
   grossTotal: number;
 }
@@ -3398,7 +3398,7 @@ export function computeSalaryOverviewForPeriod(periodStartIso: string): SalaryPe
 
   const netTotal = staff.reduce((sum, r) => sum + r.netTotal, 0);
   const totals = computePeriodTotals(period, staff);
-  return { period, staff, netTotal, roundedTotal: totals.rounded, cashTotal: totals.cash, ndfl: totals.ndfl, grossTotal: totals.gross };
+  return { period, staff, netTotal, roundedTotal: totals.rounded, advancesTotal: totals.advances, ndfl: totals.ndfl, grossTotal: totals.gross };
 }
 
 export function computeSalaryOverview(): SalaryOverview {
@@ -4340,7 +4340,9 @@ export interface StaffSettlement {
   paid: number; // выдано плательщиками (выплаты и авансы, без кассы)
   carryOut: number; // уже зафиксированный перенос на следующую выплату
   carryPending: number; // перенос, который зафиксируется при выплате
-  remaining: number; // payable − cash − white − paid
+  advances: number; // всё выданное авансом: наличка, прочие авансы, белая ЗП (без НДФЛ)
+  cardPaid: number; // уже выплаченная на карты ЗП (с НДФЛ)
+  remaining: number; // payable − advances − cardPaid: уйдёт на карты
 }
 
 /** Белая ЗП сотрудника за период (если задана и действует с этого периода). */
@@ -4362,25 +4364,28 @@ export function staffSettlement(staffId: string, period: PayrollPeriod, net: num
   const payable = Math.max(0, Math.floor(toPay / 100) * 100);
   const white = payable > 0 ? Math.min(whiteSalaryFor(staffId, period), payable) : 0;
   const carryPending = carryOut > 0 ? 0 : Math.max(0, toPay - payable);
-  return { net, carryIn, toPay, payable, cash, white, paid, carryOut, carryPending, remaining: Math.max(0, payable - cash - white - paid) };
+  const otherAdvances = sum((p) => p.kind === "advance" && !p.fromCash);
+  const advances = Math.min(payable, cash + otherAdvances + white);
+  const cardPaid = Math.min(payable - advances, paid - otherAdvances);
+  return { net, carryIn, toPay, payable, cash, white, paid, carryOut, carryPending, advances, cardPaid, remaining: payable - advances - cardPaid };
 }
 
 /**
  * Итоги периода: на руки как есть, на руки с округлением (по сотрудникам, до 100 ₽ вниз
- * с переносом), аванс наличкой (без НДФЛ), НДФЛ с округлённой суммы без налички, итого.
+ * с переносом), НДФЛ только с того, что идёт на карты (без авансов и белой ЗП), итого.
  */
 export function computePeriodTotals(period: PayrollPeriod, staff: { staffId: string; netTotal: number }[]) {
   let net = 0;
   let rounded = 0;
-  let cash = 0;
+  let advances = 0;
   for (const s of staff) {
     const st = staffSettlement(s.staffId, period, s.netTotal);
     net += s.netTotal;
     rounded += st.payable;
-    cash += Math.min(st.cash, st.payable);
+    advances += st.advances;
   }
-  const ndfl = computeNdflOnTop(rounded - cash);
-  return { net, rounded, cash, ndfl, gross: rounded + ndfl };
+  const ndfl = computeNdflOnTop(rounded - advances);
+  return { net, rounded, advances, ndfl, gross: rounded + ndfl };
 }
 
 function nextPayrollPeriod(period: PayrollPeriod): PayrollPeriod {

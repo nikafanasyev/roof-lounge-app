@@ -241,7 +241,6 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   const sectionRows: number[] = [];
   const personRows: number[] = [];
   const fineRows: number[] = [];
-  const ndflBaseCells: string[] = []; // база НДФЛ: всё, кроме налички из кассы
   for (const section of ["зал", "кухня"] as const) {
     const list = people.filter((p) => p.section === section);
     if (!list.length) continue;
@@ -269,7 +268,6 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
       for (let c = C.day0; c <= C.carry; c++) row.getCell(c).numFmt = money;
       totalRef.set(p.id, L(C.total));
       totalCells.push(L(C.total));
-      ndflBaseCells.push(L(C.total), L(C.adv), L(C.white));
     }
   }
   const itog = ws.addRow([""]);
@@ -319,13 +317,9 @@ async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, per
   for (const c of ["B", "C", "D"]) {
     const ci = c.charCodeAt(0) - 64;
     sumRow.getCell(ci).value = { formula: blocks.length ? `SUM(${c}${first}:${c}${last})` : "0", result: 0 };
-    // НДФЛ — только в столбце «к выдаче»: с начисленного без налички из кассы (как в приложении).
-    if (c === "B") {
-      const extrasTotal = extras.reduce((a, e) => a + Number(e.amount), 0);
-      const base = `(${[...ndflBaseCells, ...(extrasTotal ? [String(extrasTotal)] : [])].join("+") || "0"})`;
-      ndflRow.getCell(ci).value = { formula: `ROUND(${base}*13/87,0)`, result: 0 };
-    }
-    if (c === "B") allRow.getCell(ci).value = { formula: `${c}${sumRow.number}+${c}${ndflRow.number}`, result: 0 };
+    // Авансы, наличка и белая ЗП уже вычтены из «к выдаче» — НДФЛ только с суммы на карты.
+    ndflRow.getCell(ci).value = { formula: `ROUND(${c}${sumRow.number}*13/87,0)`, result: 0 };
+    allRow.getCell(ci).value = { formula: `${c}${sumRow.number}+${c}${ndflRow.number}`, result: 0 };
     [sumRow, ndflRow, allRow].forEach((r) => (r.getCell(ci).numFmt = money));
   }
   [sumRow, ndflRow, allRow].forEach((r) => (r.font = { bold: true }));
