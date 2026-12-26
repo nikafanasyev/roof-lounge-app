@@ -11,6 +11,7 @@ import {
 import { ROLE_LABELS, WORK_ROLES, ROLE_COLORS, POSITION_SUGGESTIONS } from "@/lib/roles";
 import type { WorkRole } from "@/types";
 import { PayoutPlanCard } from "@/components/PayoutPlanCard";
+import { SendReportButton } from "@/components/SendReportButton";
 
 
 function money(n: number): string {
@@ -60,6 +61,10 @@ export default function SalaryPeriodDetail() {
           <span style={{ fontWeight: 700 }}>Итого с НДФЛ</span>
           <span style={{ fontWeight: 700, color: "var(--accent)" }}>{money(overview.grossTotal)}</span>
         </div>
+      </div>
+
+      <div style={{ marginBottom: 12 }}>
+        <SendReportButton kind="salary" param={overview.period.start} label="📥 Табель и ведомость за период — Excel в Telegram" />
       </div>
 
       {staffWithData.length > 0 && (

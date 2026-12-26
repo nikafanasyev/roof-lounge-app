@@ -50,7 +50,8 @@ export async function buildSalaryWorkbook(supabase: SupabaseClient, periodStart:
   const label = `${fmtDate(period.start)} – ${fmtDate(period.end)}`;
 
   const { data: staff } = await supabase.from("staff").select("id, name, salary_model, archived").order("name");
-  const staffRows = ((staff ?? []) as { id: string; name: string; salary_model: SalaryModel | null; archived: boolean | null }[]).filter((s) => !s.archived);
+  // Уволенные тоже: у них могут быть смены в этом периоде (пустые ниже пропускаются).
+  const staffRows = (staff ?? []) as { id: string; name: string; salary_model: SalaryModel | null; archived: boolean | null }[];
   const [shiftsRes, adjRes, fixedRes] = await Promise.all([
     supabase.from("shift_payroll").select("staff_id, date, role, revenue, salary").gte("date", period.start).lte("date", period.end).order("date"),
     supabase.from("adjustments").select("staff_id, type, amount, reason, date, deleted_at").gte("date", period.start).lte("date", period.end).order("date"),
@@ -62,6 +63,8 @@ export async function buildSalaryWorkbook(supabase: SupabaseClient, periodStart:
 
   const wb = new ExcelJS.Workbook();
   wb.creator = "Roof Lounge bot";
+  wb.calcProperties.fullCalcOnLoad = true; // формулы пересчитываются при открытии
+  await addTabelSheet(wb, supabase, period, label);
   const sheet = wb.addWorksheet("Зарплата");
   sheet.columns = [{ width: 16 }, { width: 12 }, { width: 14 }, { width: 22 }, { width: 16 }];
   sheet.addRow([`Зарплатная ведомость — Roof Lounge · ${label}`]).font = { bold: true, size: 14 };
@@ -121,6 +124,205 @@ export async function buildSalaryWorkbook(supabase: SupabaseClient, periodStart:
 
   const buffer = Buffer.from(await wb.xlsx.writeBuffer());
   return { buffer, filename: `зарплата-${period.start}.xlsx`, caption: `Зарплатная ведомость ${label}` };
+}
+
+// --- Лист «Табель»: как РУФ_ЗП.xlsx от Никиты (26.12.2026) ---
+// Строка «касса» (выручка по дням), сотрудники × дни (ЗП за смену), итог к выдаче
+// (округление до 100 ₽ вниз, как в приложении), авансы/штрафы/премии/фикс/перенос,
+// «Табель на выдачу» по плательщикам и матрица штрафов по дням.
+
+const WD = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
+function colL(n: number): string {
+  let s = "";
+  while (n > 0) {
+    const m = (n - 1) % 26;
+    s = String.fromCharCode(65 + m) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+function payoutDateFor(start: string): string {
+  const [y, m, d] = start.split("-").map(Number);
+  return d === 11 ? ymd(y, m, 30) : ymd(y, m + 1, 15);
+}
+
+async function addTabelSheet(wb: ExcelJS.Workbook, supabase: SupabaseClient, period: { start: string; end: string }, label: string) {
+  const payoutDate = payoutDateFor(period.start);
+  const days: string[] = [];
+  for (let d = new Date(`${period.start}T12:00:00Z`); d.toISOString().slice(0, 10) <= period.end; d.setUTCDate(d.getUTCDate() + 1)) days.push(d.toISOString().slice(0, 10));
+
+  const [staffRes, shiftsRes, adjRes, fixedRes, payRes, planRes] = await Promise.all([
+    supabase.from("staff").select("id, name").order("name"),
+    supabase.from("shift_payroll").select("staff_id, date, role, revenue, salary").gte("date", period.start).lte("date", period.end),
+    supabase.from("adjustments").select("staff_id, type, amount, date, deleted_at").gte("date", period.start).lte("date", period.end),
+    supabase.from("fixed_accruals").select("staff_id, amount, cadence, active, created_at"),
+    supabase.from("payouts").select("staff_id, amount, date, kind, from_cash, period_start, deleted_at").gte("date", ymd(Number(period.start.slice(0, 4)), Number(period.start.slice(5, 7)) - 2, 1)),
+    supabase.from("payout_plans").select("data").eq("period_start", period.start).maybeSingle(),
+  ]);
+  const staffAll = (staffRes.data ?? []) as { id: string; name: string }[];
+  const shifts = (shiftsRes.data ?? []) as { staff_id: string; date: string; role: string | null; revenue: number; salary: number }[];
+  const adjs = ((adjRes.data ?? []) as { staff_id: string; type: string; amount: number; date: string; deleted_at: string | null }[]).filter((a) => !a.deleted_at);
+  const fixed = ((fixedRes.data ?? []) as { staff_id: string; amount: number; cadence: string; active: boolean; created_at: string | null }[]).filter(
+    (f) => f.active && (!f.created_at || f.created_at.slice(0, 10) <= period.end),
+  );
+  const payouts = ((payRes.data ?? []) as { staff_id: string; amount: number; date: string; kind: string | null; from_cash: boolean | null; period_start: string | null; deleted_at: string | null }[]).filter(
+    (p) => !p.deleted_at && (p.period_start ? p.period_start.slice(0, 10) === period.start : p.date >= period.start && p.date <= payoutDate),
+  );
+  const plan = ((planRes.data?.data ?? {}) as { assign?: Record<string, string>; extras?: { payer: string; label: string; amount: number; paid?: boolean }[] }) ?? {};
+
+  const sumBy = <T,>(list: T[], f: (x: T) => number) => list.reduce((a, x) => a + f(x), 0);
+  const fixedAmount = (f: { amount: number; cadence: string }) => (f.cadence === "weekly" ? f.amount * 2 : f.cadence === "monthly" ? Math.round(f.amount / 2) : Number(f.amount));
+
+  type Person = { id: string; name: string; section: "зал" | "кухня"; byDay: Record<string, number>; fines: number; finesByDay: Record<string, number>; bonuses: number; fixed: number; advances: number; carryIn: number; paid: number };
+  const people: Person[] = [];
+  for (const st of staffAll) {
+    const sh = shifts.filter((x) => x.staff_id === st.id);
+    const ad = adjs.filter((x) => x.staff_id === st.id);
+    const fx = fixed.filter((x) => x.staff_id === st.id);
+    const pay = payouts.filter((x) => x.staff_id === st.id);
+    if (!sh.length && !ad.length && !fx.length) continue;
+    const roles = sh.map((x) => x.role ?? "");
+    const kitchenish = roles.filter((r) => r === "kitchen" || r === "cleaning").length;
+    const byDay: Record<string, number> = {};
+    for (const x of sh) byDay[x.date] = (byDay[x.date] ?? 0) + Number(x.salary);
+    const finesByDay: Record<string, number> = {};
+    for (const a of ad) if (a.type === "fine") finesByDay[a.date] = (finesByDay[a.date] ?? 0) + Number(a.amount);
+    people.push({
+      id: st.id,
+      name: st.name,
+      section: kitchenish > roles.length / 2 ? "кухня" : "зал",
+      byDay,
+      fines: sumBy(ad.filter((a) => a.type === "fine"), (a) => Number(a.amount)),
+      finesByDay,
+      bonuses: sumBy(ad.filter((a) => a.type === "bonus"), (a) => Number(a.amount)),
+      fixed: sumBy(fx, fixedAmount),
+      advances: sumBy(pay.filter((p) => p.kind === "advance"), (p) => Number(p.amount)),
+      carryIn: -sumBy(pay.filter((p) => p.kind === "carry" && Number(p.amount) < 0), (p) => Number(p.amount)),
+      paid: sumBy(pay.filter((p) => (p.kind ?? "salary") === "salary" && !p.from_cash), (p) => Number(p.amount)),
+    });
+  }
+
+  const ws = wb.addWorksheet("Табель");
+  const n = days.length;
+  const C = { day0: 2, total: 2 + n, adv: 3 + n, fine: 4 + n, bonus: 5 + n, fixed: 6 + n, carry: 7 + n };
+  ws.columns = [{ width: 18 }, ...days.map(() => ({ width: 8 })), { width: 11 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }, { width: 10 }];
+  const money = "#,##0";
+  const dayRange = (r: number) => `${colL(C.day0)}${r}:${colL(C.day0 + n - 1)}${r}`;
+
+  const title = ws.addRow([`Табель — Roof Lounge · ${label}`]);
+  title.font = { bold: true, size: 14 };
+  ws.addRow([`Выгружено ${new Date().toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })}`]).font = { italic: true, color: { argb: "FF888888" } };
+
+  const revenueByDay = days.map((d) => Math.max(0, ...shifts.filter((x) => x.date === d).map((x) => Number(x.revenue) || 0)));
+  const kassa = ws.addRow(["касса", ...revenueByDay.map((v) => v || null)]);
+  kassa.getCell(C.total).value = { formula: `SUM(${dayRange(kassa.number)})`, result: sumBy(revenueByDay, (v) => v) };
+  for (let i = 0; i <= n; i++) kassa.getCell(C.day0 + i).numFmt = money;
+  kassa.font = { bold: true };
+  const dnum = ws.addRow(["", ...days.map((d) => Number(d.slice(8, 10)))]);
+  dnum.getCell(C.total).value = "дней";
+  const wd = ws.addRow(["", ...days.map((d) => WD[new Date(`${d}T12:00:00Z`).getUTCDay()])]);
+  wd.getCell(C.total).value = { formula: `COUNT(${dayRange(dnum.number)})`, result: n };
+  [dnum, wd].forEach((r) => (r.font = { color: { argb: "FF888888" } }));
+  const head = ws.addRow([""]);
+  head.getCell(C.total).value = "к выдаче";
+  head.getCell(C.adv).value = "авансы";
+  head.getCell(C.fine).value = "штрафы";
+  head.getCell(C.bonus).value = "премии";
+  head.getCell(C.fixed).value = "фикс";
+  head.getCell(C.carry).value = "перенос";
+  head.font = { bold: true, color: { argb: "FF888888" } };
+
+  const totalRef = new Map<string, string>();
+  const totalCells: string[] = [];
+  for (const section of ["зал", "кухня"] as const) {
+    const list = people.filter((p) => p.section === section);
+    if (!list.length) continue;
+    ws.addRow([section]).font = { bold: true, italic: true };
+    for (const p of list) {
+      const row = ws.addRow([p.name, ...days.map((d) => (p.byDay[d] ? Math.round(p.byDay[d]) : null))]);
+      const r = row.number;
+      row.getCell(C.adv).value = p.advances || null;
+      row.getCell(C.fine).value = p.fines || null;
+      row.getCell(C.bonus).value = p.bonuses || null;
+      row.getCell(C.fixed).value = p.fixed || null;
+      row.getCell(C.carry).value = p.carryIn || null;
+      const L = (c: number) => `${colL(c)}${r}`;
+      const net = sumBy(Object.values(p.byDay), (v) => v) + p.bonuses + p.fixed + p.carryIn - p.fines;
+      row.getCell(C.total).value = {
+        formula: `MAX(0,ROUNDDOWN(SUM(${dayRange(r)})+${L(C.bonus)}+${L(C.fixed)}+${L(C.carry)}-${L(C.fine)},-2))-${L(C.adv)}`,
+        result: Math.max(0, Math.floor(net / 100) * 100) - p.advances,
+      };
+      row.getCell(C.total).font = { bold: true };
+      for (let c = C.day0; c <= C.carry; c++) row.getCell(c).numFmt = money;
+      totalRef.set(p.id, L(C.total));
+      totalCells.push(L(C.total));
+    }
+  }
+  const itog = ws.addRow([""]);
+  itog.getCell(C.total - 1).value = "итого:";
+  itog.getCell(C.total).value = { formula: totalCells.length ? `SUM(${totalCells.join(",")})` : "0", result: 0 };
+  itog.getCell(C.total).numFmt = money;
+  itog.font = { bold: true };
+
+  // Табель на выдачу — по плательщикам из «Кто кому платит» в приложении.
+  ws.addRow([]);
+  const th = ws.addRow(["ТАБЕЛЬ НА ВЫДАЧУ", "", "ВЫДАНО", "ОСТАТОК"]);
+  th.font = { bold: true };
+  const assign = plan.assign ?? {};
+  const extras = plan.extras ?? [];
+  const payers = Array.from(new Set([...Object.values(assign), ...extras.map((e) => e.payer)])).filter(Boolean);
+  const unassigned = people.filter((p) => !assign[p.id]);
+  const blocks: { name: string; refs: string[]; extra: number; paid: number; who: string }[] = payers.map((payer) => {
+    const mine = people.filter((p) => assign[p.id] === payer);
+    const ex = extras.filter((e) => e.payer === payer);
+    return {
+      name: payer,
+      refs: mine.map((p) => totalRef.get(p.id)!).filter(Boolean),
+      extra: sumBy(ex, (e) => Number(e.amount)),
+      paid: sumBy(mine, (p) => p.paid) + sumBy(ex.filter((e) => e.paid), (e) => Number(e.amount)),
+      who: [...mine.map((p) => p.name.split(" ")[0]), ...ex.map((e) => `${e.label} ${e.amount > 0 ? "+" : ""}${e.amount}`)].join(", "),
+    };
+  });
+  if (unassigned.length) {
+    blocks.push({ name: "не распределено", refs: unassigned.map((p) => totalRef.get(p.id)!).filter(Boolean), extra: 0, paid: sumBy(unassigned, (p) => p.paid), who: unassigned.map((p) => p.name.split(" ")[0]).join(", ") });
+  }
+  const first = ws.rowCount + 1;
+  for (const b of blocks) {
+    const row = ws.addRow([b.name]);
+    const r = row.number;
+    const parts = [...b.refs, ...(b.extra ? [String(b.extra)] : [])];
+    row.getCell(2).value = { formula: parts.length ? parts.join("+") : "0", result: 0 };
+    row.getCell(3).value = b.paid;
+    row.getCell(4).value = { formula: `B${r}-C${r}`, result: 0 };
+    row.getCell(6).value = b.who;
+    row.getCell(6).font = { color: { argb: "FF888888" } };
+    [2, 3, 4].forEach((c) => (row.getCell(c).numFmt = money));
+  }
+  const last = ws.rowCount;
+  const sumRow = ws.addRow(["НА РУКИ"]);
+  const ndflRow = ws.addRow(["НДФЛ"]);
+  const allRow = ws.addRow(["ИТОГО"]);
+  for (const c of ["B", "C", "D"]) {
+    const ci = c.charCodeAt(0) - 64;
+    sumRow.getCell(ci).value = { formula: blocks.length ? `SUM(${c}${first}:${c}${last})` : "0", result: 0 };
+    ndflRow.getCell(ci).value = { formula: `ROUND(${c}${sumRow.number}/87*100-${c}${sumRow.number},0)`, result: 0 };
+    allRow.getCell(ci).value = { formula: `${c}${sumRow.number}+${c}${ndflRow.number}`, result: 0 };
+    [sumRow, ndflRow, allRow].forEach((r) => (r.getCell(ci).numFmt = money));
+  }
+  [sumRow, ndflRow, allRow].forEach((r) => (r.font = { bold: true }));
+
+  // Штрафы по дням.
+  ws.addRow([]);
+  const fh = ws.addRow(["ШТРАФЫ", ...days.map((d) => Number(d.slice(8, 10)))]);
+  fh.getCell(C.total).value = "итого";
+  fh.font = { bold: true };
+  for (const p of people.filter((x) => x.fines > 0)) {
+    const row = ws.addRow([p.name, ...days.map((d) => p.finesByDay[d] || null)]);
+    row.getCell(C.total).value = { formula: `SUM(${dayRange(row.number)})`, result: p.fines };
+    for (let c = C.day0; c <= C.total; c++) row.getCell(c).numFmt = money;
+  }
+  ws.views = [{ state: "frozen", xSplit: 1, ySplit: 0 }];
+  whiteSheet(ws, C.carry);
 }
 
 const MONTHS_RU = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
