@@ -112,10 +112,10 @@ export default function SalaryPeriodDetail() {
             </div>
           ))}
 
-          {s.adjustments.map((a) => (
+          {[...s.adjustments].sort((x, y) => x.date.localeCompare(y.date)).map((a) => (
             <div key={a.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0", borderTop: "1px solid var(--border)" }}>
               <span className="muted">
-                {a.type === "fine" ? "Штраф" : "Премия"} · {a.reason}
+                {formatShiftDate(a.date)} · {a.type === "fine" ? "Штраф" : "Премия"} · {a.reason}
               </span>
               <span style={{ fontWeight: 600, color: a.type === "fine" ? "var(--danger)" : "var(--good)" }}>
                 {a.type === "fine" ? "−" : "+"}
