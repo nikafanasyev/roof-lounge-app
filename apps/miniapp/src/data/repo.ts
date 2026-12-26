@@ -3609,13 +3609,18 @@ export function setScheduleEntry(staffId: string, role: WorkRole, date: string, 
 }
 
 export function removeScheduleEntry(id: string) {
+  const entry = scheduleStore.get().find((e) => e.id === id);
   scheduleStore.update((list) => list.filter((e) => e.id !== id));
   if (isSupabaseConfigured && supabase) {
-    supabase
-      .from("schedule_entries")
-      .delete()
-      .eq("id", id)
-      .then(({ error }) => error && logSyncError("removeScheduleEntry", error));
+    // Удаляем по дате и роли, а не по id: у только что поставленной записи id локальный
+    // (в базе другой), и удаление молча не срабатывало (фидбек 27.12.2026).
+    const q = supabase.from("schedule_entries").delete();
+    const del = entry ? q.eq("date", entry.date.slice(0, 10)).eq("role", entry.role).eq("staff_id", entry.staffId) : q.eq("id", id);
+    del.then(({ error }) => {
+      if (error) return logSyncError("removeScheduleEntry", error);
+      // Начисление снимает триггер в базе (0036) — подтягиваем свежие начисления.
+      void loadShiftPayroll();
+    });
   }
 }
 
