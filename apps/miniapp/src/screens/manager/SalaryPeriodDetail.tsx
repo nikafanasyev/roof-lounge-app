@@ -6,11 +6,16 @@ import {
   computeSalaryOverviewForPeriod,
   fixedAccrualsStore,
   formatFixedAccrualCadence,
+  listPayoutsForStaff,
+  payoutBelongsToPeriod,
+  payoutsStore,
   shiftPayrollStore,
+  staffSettlement,
   staffDirectoryStore,
 } from "@/data/repo";
 import { ROLE_LABELS, WORK_ROLES, ROLE_COLORS, POSITION_SUGGESTIONS } from "@/lib/roles";
 import type { WorkRole } from "@/types";
+import type { PayrollPeriod } from "@/data/repo";
 import { PayoutPlanCard } from "@/components/PayoutPlanCard";
 import { SendReportButton } from "@/components/SendReportButton";
 
@@ -60,6 +65,25 @@ function AdjustmentGroup({ title, sign, color, items }: { title: string; sign: s
   );
 }
 
+/** Авансы сотрудника за период (наличка из кассы, обычные, белая ЗП) и остаток на карту (фидбек 26.12.2026). */
+function AdvancesBlock({ staffId, net, period }: { staffId: string; net: number; period: PayrollPeriod }) {
+  const st = staffSettlement(staffId, period, net);
+  const items = listPayoutsForStaff(staffId)
+    .filter((p) => p.kind === "advance" && payoutBelongsToPeriod(p, period))
+    .map((p) => ({ id: p.id, date: p.date, amount: p.amount, reason: [p.fromCash ? "Наличка из кассы" : "Аванс", p.note].filter(Boolean).join(" · ") }));
+  if (st.white > 0) items.push({ id: "white", date: period.payoutDate, amount: st.white, reason: "Белая ЗП (банк)" });
+  if (!items.length) return null;
+  return (
+    <>
+      <AdjustmentGroup title="Авансы" sign="−" color="var(--accent)" items={items} />
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "6px 0", borderTop: "1px solid var(--border)" }}>
+        <span style={{ fontWeight: 700 }}>Остаток к выдаче</span>
+        <span style={{ fontWeight: 700 }}>{money(st.remaining)}</span>
+      </div>
+    </>
+  );
+}
+
 /**
  * Детализация одного зарплатного периода — та же раскладка по сотруднику,
  * что попадает в Excel-ведомость (см. lib/salaryExport.ts), только прямо в
@@ -71,6 +95,7 @@ export default function SalaryPeriodDetail() {
   useStore(shiftPayrollStore);
   useStore(adjustmentsStore);
   useStore(fixedAccrualsStore);
+  useStore(payoutsStore);
   const { periodKey = "" } = useParams();
   const overview = computeSalaryOverviewForPeriod(periodKey);
   const staffWithData = overview.staff.filter((s) => s.shifts.length > 0 || s.fixedAccruals.length > 0 || s.fines > 0 || s.bonuses > 0);
@@ -96,7 +121,7 @@ export default function SalaryPeriodDetail() {
           <span style={{ fontWeight: 700 }}>{money(overview.roundedTotal)}</span>
         </div>
         <div className="card-row" style={{ marginTop: 6 }}>
-          <span className="muted">НДФЛ (13% от итого ≈ 15% от округлённой суммы)</span>
+          <span className="muted">НДФЛ (с суммы на карты, без авансов)</span>
           <span>{money(overview.ndfl)}</span>
         </div>
         <div className="card-row" style={{ marginTop: 6, borderTop: "1px solid var(--border)", paddingTop: 8 }}>
@@ -161,6 +186,7 @@ export default function SalaryPeriodDetail() {
 
           <AdjustmentGroup title="Штрафы" sign="−" color="var(--danger)" items={s.adjustments.filter((a) => a.type === "fine")} />
           <AdjustmentGroup title="Премии" sign="+" color="var(--good)" items={s.adjustments.filter((a) => a.type === "bonus")} />
+          <AdvancesBlock staffId={s.staffId} net={s.netTotal} period={overview.period} />
         </div>
       ))}
     </div>
