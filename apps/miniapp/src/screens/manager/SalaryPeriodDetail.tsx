@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { useStore } from "@/data/useStore";
 import {
@@ -20,6 +21,43 @@ function money(n: number): string {
 
 function formatShiftDate(iso: string): string {
   return new Date(iso).toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit" });
+}
+
+/** Штрафы / премии сотрудника за период — одной строкой с суммой, по нажатию раскрываются по датам (фидбек 26.12.2026). */
+function AdjustmentGroup({ title, sign, color, items }: { title: string; sign: string; color: string; items: { id: string; date: string; reason: string; amount: number }[] }) {
+  const [open, setOpen] = useState(false);
+  if (!items.length) return null;
+  const total = items.reduce((a, x) => a + x.amount, 0);
+  return (
+    <div style={{ borderTop: "1px solid var(--border)" }}>
+      <button
+        onClick={() => setOpen((v) => !v)}
+        style={{ display: "flex", justifyContent: "space-between", width: "100%", background: "none", border: "none", padding: "6px 0", font: "inherit", fontSize: 13, color: "inherit", cursor: "pointer" }}
+      >
+        <span>
+          {title} · {items.length} {open ? "▴" : "▾"}
+        </span>
+        <span style={{ fontWeight: 700, color }}>
+          {sign}
+          {money(total)}
+        </span>
+      </button>
+      {open &&
+        [...items]
+          .sort((x, y) => x.date.localeCompare(y.date))
+          .map((a) => (
+            <div key={a.id} style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 13, padding: "4px 0 4px 12px", borderTop: "1px dashed var(--border)" }}>
+              <span className="muted">
+                {formatShiftDate(a.date)} · {a.reason}
+              </span>
+              <span style={{ fontWeight: 600, color, whiteSpace: "nowrap" }}>
+                {sign}
+                {money(a.amount)}
+              </span>
+            </div>
+          ))}
+    </div>
+  );
 }
 
 /**
@@ -121,17 +159,8 @@ export default function SalaryPeriodDetail() {
             </div>
           ))}
 
-          {[...s.adjustments].sort((x, y) => x.date.localeCompare(y.date)).map((a) => (
-            <div key={a.id} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "4px 0", borderTop: "1px solid var(--border)" }}>
-              <span className="muted">
-                {formatShiftDate(a.date)} · {a.type === "fine" ? "Штраф" : "Премия"} · {a.reason}
-              </span>
-              <span style={{ fontWeight: 600, color: a.type === "fine" ? "var(--danger)" : "var(--good)" }}>
-                {a.type === "fine" ? "−" : "+"}
-                {money(a.amount)}
-              </span>
-            </div>
-          ))}
+          <AdjustmentGroup title="Штрафы" sign="−" color="var(--danger)" items={s.adjustments.filter((a) => a.type === "fine")} />
+          <AdjustmentGroup title="Премии" sign="+" color="var(--good)" items={s.adjustments.filter((a) => a.type === "bonus")} />
         </div>
       ))}
     </div>
