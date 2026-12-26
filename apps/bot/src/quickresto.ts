@@ -898,6 +898,21 @@ async function processScheduledDate(
     console.error(`Quick Resto: не удалось прочитать график на ${dateIso}:`, error.message);
     return { status: "read_error", error: error.message };
   }
+  // Ручной «Пересчитать»: начисления тем, кого в графике на этот день уже нет (убрали или
+  // заменили), — снимаем. Раньше пересчёт только доначислял, и у убранного из смены ЗП
+  // оставалась (27.12.2026). Ежедневная автосверка этого не делает.
+  if (!reconcile) {
+    const sched = (scheduleRows ?? []) as { staff_id: string; role: WorkRole }[];
+    const { data: accrued } = await supabase.from("shift_payroll").select("id, staff_id, role").eq("date", dateIso);
+    const stale = ((accrued ?? []) as { id: string; staff_id: string; role: string | null }[]).filter(
+      (p) => !sched.some((e) => e.staff_id === p.staff_id && (!p.role || e.role === p.role)),
+    );
+    if (stale.length) {
+      const { error: delErr } = await supabase.from("shift_payroll").delete().in("id", stale.map((p) => p.id));
+      if (delErr) console.error(`Начисления вне графика за ${dateIso} не удалены:`, delErr.message);
+      else console.log(`Сняты начисления вне графика за ${dateIso}: ${stale.length}`);
+    }
+  }
   if (!scheduleRows?.length) {
     await notifyMissingScheduleOnce(supabase, onMissingSchedule, dateIso);
     return { status: "no_schedule" };
