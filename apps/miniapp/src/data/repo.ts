@@ -2333,7 +2333,9 @@ async function proposeLateFine(role: WorkRole, arrivedAt: Date) {
     .eq("kind", "late")
     .gte("date", period.start)
     .lt("date", date)
-    .neq("status", "dismissed")
+    // Предупреждение (0 ₽) считается, даже если его «отклонили» — иначе каждое следующее
+    // опоздание снова шло предупреждением (Саша, 12/17/24.12.2026). Отклонённый штраф — не считается.
+    .or("status.neq.dismissed,amount.eq.0")
     .limit(1);
   const first = !earlier?.length;
   const { error } = await supabase.from("late_proposals").upsert(
